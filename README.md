@@ -1,39 +1,35 @@
-# Hintz Manor - Clue-Style Murder Mystery Engine for FoundryVTT (V14)
+# Hintz Manor - Clue-Style Murder Mystery Engine for Foundry VTT (V14)
 
 ![Foundry V14](https://img.shields.io/badge/Foundry-V14.363+-orange.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
-**Hintz Manor** transforms tactical map movement and combat turns into a deduction-driven murder mystery engine inspired by *Clue* / *Cluedo*.
+**Hintz Manor** transforms tactical map movement and combat turns into a deduction-driven murder mystery engine inspired by *Clue* / *Cluedo*, built natively for **Foundry VTT Version 14** with zero external dependencies or build steps.
 
 ---
 
 ## Key Features
 
-- 🕵️ **Per-Turn Travel & Sightline Tracking**: Automatically logs token movements, room entrances/exits, line-of-sight raycasting, and character encounters per turn.
-- 🎲 **Semi-Autonomous Cascading NPC Pathing**:
-  - **Co-Travel Preference**: Configurable odds (`coTravelProbability`) for NPCs to follow characters they currently share a room with.
-  - **Novelty Room Weighting**: Configurable preference (`noveltyWeight`) prioritizing unvisited rooms within movement range.
-  - **Agenda Vectoring**: Paths towards rooms housing target tools/weapons required for the crime.
-  - **GM Canvas Path Overlay**: Visual ghost preview of suggested NPC paths for GM one-click execution or auto-play.
-- 🗡️ **Opportunity & Crime Trigger Engine**: Evaluates when an NPC has collected a crime tool, reached an isolated room with a victim, and has 0 witnesses in line of sight. Automatically freezes the canonical solution set and drops physical clue traces.
-- 📑 **Interactive Detective Notebook (ApplicationV2)**: System-agnostic V14 UI allowing players to eliminate suspects, weapons, and rooms, view turn timelines, and inspect evidence.
-- 👑 **GM Mystery Control Panel**: Complete setup panel for managing mystery parameters, role assignments, weapon placements, and crime simulations.
+- 🏰 **Unified 4-Level Manor Scene Importer**: Imports Hintz Manor as a single Foundry V14 multi-level Scene (**Basement**, **Ground Floor 1F**, **Upper Floor 2F**, **Roof**) with pre-extracted walls/doors, starter room Regions, and WebP map textures.
+- 👥 **System-Agnostic 13-NPC Roster & Token Spawner**: Dynamically detects a valid Actor subtype for any active game system via `Actor.TYPES`, creates all 13 characters, and places their tokens in starting rooms.
+- 🔒 **Spoiler-Proof Case Storage**: Secret culprit, weapon location, motives, relationships, and full GM turn logs live inside a hidden GM-only `JournalEntry` inaccessible to players.
+- 🧭 **Cascading NPC Movement & BFS Pathing**: Evaluates co-travel odds, killer-only weapon/victim agenda vectoring, and novelty-weighted room exploration along a connected manor room graph.
+- 🗡️ **Opportunity & Crime Trigger Engine**: Evaluates silent weapon pickup and isolated murder triggers with zero third-party sightline witnesses, then announces the discovery to Chat.
+- 📑 **Detective Notebook & Formal Accusations**: Interactive player deduction sheet with cross-off matrix, personal notes, player-witnessed encounter logs, and Chat-adjudicated accusations.
 
 ---
 
-## Installation & Setup
+## Usage
 
-1. Copy the `dist` directory or release manifest into your FoundryVTT `Data/modules/hintz-manor` directory.
-2. Enable **Hintz Manor** in your World Settings.
-3. Define **Scene Regions** for your map rooms (e.g. tag regions with names like "Library", "Study", "Ballroom").
-4. Open the **GM Mystery Panel** from the standard controls menu to initialize roles, place weapons, and start the mystery tracker!
+1. Install via manifest URL (`https://github.com/Jacobthompsonfisher-RP/hintz-manor/releases/latest/download/module.json`) and enable **Hintz Manor** in your Foundry V14 world.
+2. Open the **GM Mystery Control Center** from the right-hand **Actors / Scenes / Settings** sidebar or **Token Controls** (`masks-theater` icon).
+3. Click **1-Click Full Setup & Start** to import the 13 NPC Actors, create the 4-Level Manor Scene, spawn tokens, and start tracking!
+4. Players open **Detective Notebook** from the **Journal Directory** header, **Settings**, or **Token Controls**.
 
 ---
 
-## Developer Build
+## Developer Scripts
 
 ```bash
-npm install
-npm run build   # Build distribution files to dist/
-npm run dev     # Watch mode for continuous development
+npm run check     # Syntax-check all native ES modules in scripts/
+npm run package   # Create release module.zip with POSIX paths
 ```

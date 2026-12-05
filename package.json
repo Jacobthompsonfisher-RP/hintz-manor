@@ -1,13 +1,12 @@
 {
   "name": "hintz-manor",
-  "version": "1.0.0",
-  "description": "A Clue-inspired murder mystery and automated evidence/movement engine for FoundryVTT (V14).",
-  "main": "dist/scripts/main.js",
+  "version": "2.0.0",
+  "description": "A Clue-inspired murder mystery and automated evidence/movement engine for Foundry VTT (V14).",
+  "main": "scripts/main.js",
   "type": "module",
   "scripts": {
-    "build": "vite build",
-    "dev": "vite build --watch",
-    "preview": "vite preview"
+    "check": "node --check scripts/main.js && node --check scripts/data.js && node --check scripts/importer.js && node --check scripts/engine.js && node --check scripts/gm-panel.js && node --check scripts/notebook.js",
+    "package": "tar -a -cf module.zip module.json README.md scripts styles templates data assets"
   },
   "keywords": [
     "foundryvtt",
@@ -18,8 +17,5 @@
     "v14"
   ],
   "author": "Hintz Manor Development Team",
-  "license": "MIT",
-  "devDependencies": {
-    "vite": "^5.0.0"
-  }
+  "license": "MIT"
 }

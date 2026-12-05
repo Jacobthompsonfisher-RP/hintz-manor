@@ -1,0 +1,437 @@
+/* Hintz Manor Victorian Mystery & Evidence UI Styles - Foundry V14 */
+
+:root {
+  --hm-bg-dark: #121016;
+  --hm-bg-panel: rgba(24, 20, 30, 0.96);
+  --hm-border-gold: #c5a059;
+  --hm-gold-light: #e6c885;
+  --hm-crimson: #8b1e24;
+  --hm-crimson-light: #b92b33;
+  --hm-text-light: #e0d8cf;
+  --hm-text-muted: #a89d93;
+  --hm-font-heading: 'Cinzel', 'Times New Roman', serif;
+  --hm-font-body: 'Signika', sans-serif;
+}
+
+/* Right-hand Sidebar Directory Header Buttons & Settings Controls */
+.directory-header .header-actions button.hintz-notebook-btn,
+.directory-header .header-actions button.hintz-gm-btn,
+.header-actions button.hintz-notebook-btn,
+.header-actions button.hintz-gm-btn {
+  background: rgba(35, 28, 44, 0.85) !important;
+  color: var(--hm-gold-light) !important;
+  border: 1px solid var(--hm-border-gold) !important;
+  border-radius: 4px;
+  font-family: var(--hm-font-heading);
+  font-size: 0.85rem;
+  padding: 0.3rem 0.6rem;
+  margin-bottom: 0.3rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.directory-header .header-actions button.hintz-notebook-btn:hover,
+.directory-header .header-actions button.hintz-gm-btn:hover,
+.header-actions button.hintz-notebook-btn:hover,
+.header-actions button.hintz-gm-btn:hover {
+  background: var(--hm-gold-light) !important;
+  color: #121016 !important;
+  font-weight: bold;
+}
+
+#hm-settings-section {
+  margin: 0.5rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+/* ApplicationV2 Flex Window Layout (Grows & Scrolls Smoothly on Resize) */
+#hintz-manor-gm-panel .window-content,
+#hintz-manor-detective-notebook .window-content {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+  background: var(--hm-bg-panel);
+  color: var(--hm-text-light);
+}
+
+.hintz-manor-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 1rem;
+  font-family: var(--hm-font-body);
+  color: var(--hm-text-light);
+}
+
+.hm-app-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 0.35rem;
+}
+
+.hm-app-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.hm-app-body::-webkit-scrollbar-track {
+  background: rgba(15, 12, 20, 0.6);
+  border-radius: 4px;
+}
+
+.hm-app-body::-webkit-scrollbar-thumb {
+  background: var(--hm-border-gold);
+  border-radius: 4px;
+}
+
+.hintz-manor-header {
+  text-align: center;
+  margin-bottom: 0.8rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px dashed var(--hm-border-gold);
+  flex-shrink: 0;
+}
+
+.hintz-manor-header h2 {
+  font-family: var(--hm-font-heading);
+  color: var(--hm-gold-light);
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.hintz-manor-subtitle {
+  font-size: 0.85rem;
+  color: var(--hm-text-muted);
+  font-style: italic;
+}
+
+/* Navigation Tabs */
+.hm-tab-nav {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.85rem;
+  border-bottom: 1px solid var(--hm-border-gold);
+  padding-bottom: 0.4rem;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.hm-tab-btn {
+  background: rgba(35, 28, 44, 0.85);
+  border: 1px solid rgba(197, 160, 89, 0.4);
+  color: var(--hm-text-muted);
+  padding: 0.4rem 0.8rem;
+  border-radius: 4px 4px 0 0;
+  cursor: pointer;
+  font-family: var(--hm-font-heading);
+  font-size: 0.85rem;
+  white-space: nowrap;
+}
+
+.hm-tab-btn:hover {
+  color: var(--hm-gold-light);
+  background: rgba(55, 42, 70, 0.9);
+}
+
+.hm-tab-btn.active {
+  background: rgba(20, 16, 26, 0.98);
+  color: var(--hm-gold-light);
+  border-color: var(--hm-border-gold);
+  font-weight: bold;
+}
+
+/* Grids, Cards & Toolbars */
+.hm-section-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.hm-section-toolbar h3,
+.hintz-manor-app h3 {
+  margin: 0 0 0.4rem 0;
+  color: var(--hm-gold-light);
+  font-family: var(--hm-font-heading);
+  font-size: 1.05rem;
+}
+
+.hm-grid-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 0.8rem;
+}
+
+.hm-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 0.75rem;
+}
+
+.hm-card {
+  background: rgba(25, 20, 32, 0.85);
+  border: 1px solid rgba(197, 160, 89, 0.6);
+  border-radius: 6px;
+  padding: 0.75rem;
+}
+
+.hm-card-header {
+  font-family: var(--hm-font-heading);
+  color: var(--hm-gold-light);
+  font-weight: bold;
+  border-bottom: 1px dashed rgba(197, 160, 89, 0.4);
+  padding-bottom: 0.35rem;
+  margin-bottom: 0.5rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.hm-detail-line {
+  font-size: 0.85rem;
+  margin: 0.25rem 0;
+}
+
+.hm-muted-text {
+  font-size: 0.82rem;
+  color: var(--hm-text-muted);
+  margin: 0.25rem 0;
+}
+
+.hm-highlight-danger {
+  color: #ffb3b3;
+}
+
+/* Badges & Relationship Pills */
+.hm-badge {
+  display: inline-block;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: bold;
+}
+
+.hm-badge-ok { background: rgba(40, 120, 65, 0.35); color: #9cf5b2; border: 1px solid #48a868; }
+.hm-badge-warn { background: rgba(160, 120, 30, 0.35); color: #ffd97d; border: 1px solid #d4a12a; }
+.hm-badge-danger { background: rgba(139, 30, 36, 0.55); color: #ffb3b3; border: 1px solid #d94a54; }
+
+.hm-pill-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.hm-pill {
+  font-size: 0.78rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid rgba(197, 160, 89, 0.4);
+}
+
+.hm-pill-ally { background: rgba(45, 95, 70, 0.45); color: #b8f2cc; }
+.hm-pill-rival { background: rgba(120, 35, 45, 0.45); color: #ffc2c7; }
+
+.hm-status-banner {
+  background: rgba(30, 24, 38, 0.85);
+  border: 1px solid rgba(197, 160, 89, 0.45);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.85rem;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+/* Deduction Matrix Table */
+.hm-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.hm-matrix-table th {
+  background: rgba(30, 22, 38, 0.95);
+  color: var(--hm-gold-light);
+  font-family: var(--hm-font-heading);
+  padding: 0.55rem;
+  border: 1px solid rgba(197, 160, 89, 0.4);
+  text-align: left;
+}
+
+.hm-matrix-table td {
+  padding: 0.5rem;
+  border: 1px solid rgba(197, 160, 89, 0.25);
+  background: rgba(20, 16, 26, 0.45);
+}
+
+.hm-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.hm-status-btn {
+  background: rgba(40, 30, 50, 0.85);
+  border: 1px solid var(--hm-border-gold);
+  color: var(--hm-text-light);
+  padding: 0.25rem 0.5rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.8rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.hm-status-btn:hover {
+  background: var(--hm-gold-light);
+  color: #121016;
+  font-weight: bold;
+}
+
+.hm-status-btn.eliminated {
+  background: rgba(139, 30, 36, 0.4);
+  border-color: var(--hm-crimson-light);
+  color: #ff9999;
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+/* Logs */
+.hm-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.hm-log-entry {
+  background: rgba(25, 20, 32, 0.75);
+  border-left: 3px solid var(--hm-border-gold);
+  padding: 0.5rem 0.75rem;
+  border-radius: 0 4px 4px 0;
+}
+
+.hm-log-title {
+  font-weight: bold;
+  color: var(--hm-gold-light);
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.86rem;
+}
+
+.hm-log-body {
+  font-size: 0.82rem;
+  color: var(--hm-text-light);
+  margin-top: 0.2rem;
+}
+
+/* Forms & Buttons */
+.hm-btn-group {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.hm-btn-primary {
+  background: linear-gradient(180deg, #8b1e24 0%, #5d1217 100%);
+  color: #ffffff;
+  border: 1px solid var(--hm-border-gold);
+  padding: 0.45rem 0.9rem;
+  border-radius: 4px;
+  font-family: var(--hm-font-heading);
+  cursor: pointer;
+}
+
+.hm-btn-primary:hover {
+  background: linear-gradient(180deg, #b92b33 0%, #7c181d 100%);
+}
+
+.hm-btn-secondary {
+  background: rgba(45, 35, 55, 0.85);
+  color: var(--hm-gold-light);
+  border: 1px solid rgba(197, 160, 89, 0.55);
+  padding: 0.4rem 0.8rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.hm-btn-secondary:hover {
+  background: rgba(70, 55, 85, 0.95);
+  border-color: var(--hm-gold-light);
+}
+
+.hm-btn-mini {
+  background: rgba(45, 35, 55, 0.9);
+  color: var(--hm-gold-light);
+  border: 1px solid rgba(197, 160, 89, 0.5);
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.hm-form-row {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-end;
+  flex-wrap: wrap;
+}
+
+.hm-form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  flex: 1;
+  min-width: 145px;
+}
+
+.hm-form-group label {
+  color: var(--hm-gold-light);
+  font-size: 0.82rem;
+  font-weight: bold;
+}
+
+.hm-form-group input,
+.hm-form-group select,
+.hm-form-group textarea {
+  background: rgba(15, 12, 20, 0.85);
+  border: 1px solid rgba(197, 160, 89, 0.45);
+  color: var(--hm-text-light);
+  padding: 0.4rem;
+  border-radius: 4px;
+  font-family: inherit;
+}
+
+.hm-divider {
+  border: 0;
+  border-top: 1px dashed rgba(197, 160, 89, 0.45);
+  margin: 0.9rem 0;
+}
+
+/* Chat Message Cards */
+.hm-chat-alert,
+.hm-chat-accusation,
+.hm-chat-verdict,
+.hm-chat-alibi {
+  padding: 0.5rem;
+  border-left: 3px solid var(--hm-border-gold);
+  background: rgba(24, 20, 30, 0.12);
+}
+
+.hm-chat-alert,
+.hm-chat-verdict.failure {
+  border-left-color: #b92b33;
+}
+
+.hm-chat-verdict.success {
+  border-left-color: #2e8b57;
+}
