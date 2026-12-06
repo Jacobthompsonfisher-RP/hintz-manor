@@ -217,12 +217,21 @@ Hooks.on('updateJournalEntry', (journal) => {
   }
 });
 
-// Auto-seed native Shared Fog Exploration mask when a client views a Hintz Manor scene with unseeded fog
+// Auto-clean legacy DefineSurface overlays & auto-seed native Shared Fog Exploration when viewing Hintz Manor
 Hooks.on('canvasReady', async (readyCanvas) => {
   const scene = readyCanvas?.scene;
   if (!scene || !game.user) return;
   const isManor = scene.getFlag(HINTZ_MANOR.ID, 'isManorScene') === true || scene.name === HINTZ_MANOR.TITLE;
   if (!isManor) return;
+
+  if (game.user.isGM) {
+    try {
+      await Importer.cleanupLegacySurfaceAndFog(scene);
+    } catch (err) {
+      console.warn(`${HINTZ_MANOR.TITLE} | Legacy surface/fog cleanup warning:`, err);
+    }
+  }
+
   const fogEnabled = scene.fog?.exploration ?? scene.fogExploration;
   if (!fogEnabled) return;
   if (readyCanvas.fog?.exploration?.explored) return;

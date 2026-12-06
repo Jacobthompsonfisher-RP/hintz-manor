@@ -10,36 +10,8 @@ const WALL_PRESETS = {
 };
 
 /**
- * Solid upper-floor surface polygons for V14 DefineSurface regions (excluding Atrium & Library 2F cutouts).
- */
-const SURFACE_SHAPES = {
-  Hintz2fa: [
-    // Master Suite + Office + NW/W strip of Library 2F (avoiding 2100..2500 x 1700..2100 mezzanine hole)
-    { type: 'rectangle', x: 800, y: 1600, width: 1300, height: 900 },
-    { type: 'rectangle', x: 2100, y: 1600, width: 500, height: 100 },
-    { type: 'rectangle', x: 2500, y: 1700, width: 100, height: 500 },
-    { type: 'rectangle', x: 2100, y: 2100, width: 500, height: 400 },
-    // West Wing (Guest Rooms 1-3 + Landing)
-    { type: 'rectangle', x: 800, y: 2500, width: 600, height: 900 },
-    // Grand Stair North Landing (1400..1800 x 2500..2900)
-    { type: 'rectangle', x: 1400, y: 2500, width: 400, height: 400 },
-    // East Wing (Guest Rooms 4-6 + Landing)
-    { type: 'rectangle', x: 2000, y: 2500, width: 600, height: 900 },
-    // South Wing (Art Room + Gallery + South Landing)
-    { type: 'rectangle', x: 800, y: 3400, width: 1800, height: 600 },
-    // Staff Outbuilding Roof
-    { type: 'rectangle', x: 3800, y: 600, width: 1600, height: 800 }
-  ],
-  HintzRoof: [
-    { type: 'rectangle', x: 900, y: 1700, width: 1600, height: 2200 },
-    { type: 'rectangle', x: 3800, y: 600, width: 1600, height: 800 }
-  ]
-};
-
-/**
  * Importer handles system-agnostic 13-NPC Actor creation, unified V14 Multi-Level Scene import
- * with padding-corrected walls/doors/regions/tokens, cross-level visibility, surface occlusion,
- * and fog-free lit shading.
+ * with padding-corrected walls/doors/regions/tokens, cross-level visibility, and native Shared Fog.
  */
 export class Importer {
   /**
@@ -269,6 +241,105 @@ export class Importer {
   }
 
   /**
+   * Removes legacy DefineSurface regions (and any stale v2.1.0 fog image/color overrides)
+   * and enforces REGION_VISIBILITY.LAYER on remaining regions so no untextured surface box renders.
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Promise<boolean>}
+   */
+  static async cleanupLegacySurfaceAndFog(scene = canvas?.scene) {
+    if (!game.user?.isGM || !scene) return false;
+
+    let changed = false;
+
+    // 1. Delete any Floor Surface / defineSurface regions
+    const existingRegions = Array.from(scene.regions || []);
+    const surfaceIds = existingRegions
+      .filter(r => r.name?.endsWith('Floor Surface') || r.behaviors?.some(b => b.type === 'defineSurface'))
+      .map(r => r.id);
+
+    if (surfaceIds.length > 0) {
+      await scene.deleteEmbeddedDocuments('Region', surfaceIds);
+      changed = true;
+    }
+
+    // 2. Ensure all remaining regions use REGION_VISIBILITY.LAYER (0)
+    const regionFields = foundry.documents?.BaseRegion?.schema?.fields || {};
+    if ('visibility' in regionFields) {
+      const layerVis = CONST?.REGION_VISIBILITY?.LAYER ?? 0;
+      const surfaceSet = new Set(surfaceIds);
+      const regionUpdates = existingRegions
+        .filter(r => !surfaceSet.has(r.id) && r.visibility !== layerVis)
+        .map(r => ({ _id: r.id, visibility: layerVis }));
+      if (regionUpdates.length > 0) {
+        await scene.updateEmbeddedDocuments('Region', regionUpdates);
+        changed = true;
+      }
+    }
+
+    // 3. Scrub any legacy v2.1.0 fog image/color overrides from Scene and embedded Levels
+    const buildFogCleanupPatch = (fogObj, fogFields) => {
+      if (!fogObj || !fogFields) return null;
+      const patch = {};
+      if ('src' in fogFields && fogObj.src) patch['fog.src'] = null;
+      if ('overlay' in fogFields && fogObj.overlay) patch['fog.overlay'] = null;
+      if ('texture' in fogFields) {
+        if (typeof fogObj.texture === 'string' && fogObj.texture.length > 0) {
+          patch['fog.texture'] = null;
+        } else if (fogObj.texture?.src && String(fogObj.texture.src).includes('hintz-manor')) {
+          patch['fog.texture.src'] = null;
+        }
+      }
+      if ('colors' in fogFields && fogObj.colors) {
+        if (String(fogObj.colors.explored || '').toLowerCase() === '#a8a8a8') {
+          patch['fog.colors.explored'] = null;
+        }
+        if (String(fogObj.colors.unexplored || '').toLowerCase() === '#a8a8a8') {
+          patch['fog.colors.unexplored'] = null;
+        }
+      }
+      return Object.keys(patch).length > 0 ? patch : null;
+    };
+
+    const levelFogFields = foundry.documents?.BaseLevel?.schema?.fields?.fog?.fields || null;
+    if (levelFogFields) {
+      for (const levelDoc of Array.from(scene.levels || [])) {
+        const levelPatch = buildFogCleanupPatch(levelDoc.fog, levelFogFields);
+        if (levelPatch) {
+          await levelDoc.update(levelPatch).catch(err => {
+            console.warn(`${HINTZ_MANOR.TITLE} | Level fog cleanup warning (${levelDoc.name}):`, err);
+          });
+          changed = true;
+        }
+      }
+    }
+
+    const sceneFogFields = foundry.documents?.BaseScene?.schema?.fields?.fog?.fields || null;
+    if (sceneFogFields) {
+      const sceneFogPatch = buildFogCleanupPatch(scene.fog, sceneFogFields);
+      if (sceneFogPatch) {
+        await scene.update(sceneFogPatch).catch(err => {
+          console.warn(`${HINTZ_MANOR.TITLE} | Scene fog cleanup warning:`, err);
+        });
+        changed = true;
+      }
+    }
+
+    if (changed && canvas?.ready && canvas.scene?.id === scene.id) {
+      try {
+        canvas.perception?.update({
+          refreshLighting: true,
+          refreshVision: true,
+          refreshOcclusion: true
+        });
+      } catch (err) {
+        console.warn(`${HINTZ_MANOR.TITLE} | Perception refresh warning after cleanup:`, err);
+      }
+    }
+
+    return changed;
+  }
+
+  /**
    * Ensures a Hintz Manor scene has Shared Fog enabled, seeds native FogExploration masks
    * for all users, and optionally runs a temporary wall-ignoring AmbientLight vision pulse.
    * @param {Scene} [scene=canvas?.scene]
@@ -278,6 +349,8 @@ export class Importer {
    */
   static async preExploreSceneFog(scene = canvas?.scene, { pulseLights = true } = {}) {
     if (!game.user?.isGM || !scene) return false;
+
+    await this.cleanupLegacySurfaceAndFog(scene);
 
     const sceneFields = foundry.documents?.BaseScene?.schema?.fields || {};
     const scenePatch = {};
@@ -353,7 +426,7 @@ export class Importer {
 
   /**
    * Imports Hintz Manor as a unified 4-Level Foundry V14 Scene with padding-aligned walls,
-   * cross-level visibility, DefineSurface occlusion, subtle vision shading, 48 room Regions, and NPC tokens.
+   * cross-level visibility, subtle vision shading, 48 room Regions, and NPC tokens.
    * @param {Object} [options]
    * @param {boolean} [options.spawnTokens=true]
    * @param {string[]|null} [options.activeNpcIds=null]
@@ -557,58 +630,6 @@ export class Importer {
         regionData.visibility = CONST?.REGION_VISIBILITY?.LAYER ?? 0;
       }
       regionDocs.push(regionData);
-    }
-
-    // 3. Add DefineSurface Floor Regions on 2F & Roof (block floor sight/movement without blocking Global Illumination or adding white occlusion overlay)
-    const defineSurfaceFields = CONFIG?.RegionBehavior?.dataModels?.defineSurface?.schema?.fields || null;
-    if (defineSurfaceFields) {
-      const BooleanField = foundry.data?.fields?.BooleanField;
-      const surfaceSystem = {};
-      const setBoolIfMatch = (key, value) => {
-        if (!(key in defineSurfaceFields)) return;
-        const field = defineSurfaceFields[key];
-        if (!BooleanField || field instanceof BooleanField) surfaceSystem[key] = value;
-      };
-      if ('placement' in defineSurfaceFields) surfaceSystem.placement = 'bottom';
-      setBoolIfMatch('sight', true);
-      setBoolIfMatch('light', false);
-      setBoolIfMatch('move', true);
-      setBoolIfMatch('sound', false);
-
-      for (const floorKey of ['Hintz2fa', 'HintzRoof']) {
-        const levelDoc = floorLevelMap.get(floorKey);
-        const floorSpec = MANOR_FLOORS.find(f => f.key === floorKey);
-        const rawShapes = SURFACE_SHAPES[floorKey] || [];
-        if (!levelDoc || rawShapes.length === 0) continue;
-
-        const surfRegion = {
-          name: `${floorSpec.name} Floor Surface`,
-          color: '#222222',
-          shapes: rawShapes.map(s => ({
-            type: 'rectangle',
-            x: s.x + ox,
-            y: s.y + oy,
-            width: s.width,
-            height: s.height
-          })),
-          behaviors: [
-            {
-              name: `${floorSpec.name} Surface`,
-              type: 'defineSurface',
-              system: surfaceSystem
-            }
-          ]
-        };
-        if ('levels' in regionFields) surfRegion.levels = [levelDoc.id];
-        else if ('level' in regionFields) surfRegion.level = levelDoc.id;
-        if ('elevation' in regionFields) {
-          surfRegion.elevation = { bottom: floorSpec.bottom, top: floorSpec.top };
-        }
-        if ('visibility' in regionFields) {
-          surfRegion.visibility = CONST?.REGION_VISIBILITY?.LAYER ?? 0;
-        }
-        regionDocs.push(surfRegion);
-      }
     }
 
     try {

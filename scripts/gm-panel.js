@@ -230,6 +230,8 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       await Importer.importManorScene({ spawnTokens: true, activeNpcIds: activeIds });
     } else {
       await existingScene.view();
+      await Importer.cleanupLegacySurfaceAndFog(existingScene);
+      await Importer.preExploreSceneFog(existingScene, { pulseLights: true });
       await Importer.spawnNPCTokens(existingScene, activeIds);
     }
 
