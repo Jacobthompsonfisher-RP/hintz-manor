@@ -153,45 +153,38 @@ Hooks.on('getSceneControlButtons', (controls) => {
   }
 });
 
-// Combat turn snapshot, NPC movement suggestion/execution, and emergent turn evaluation
+// Batch "Manor Phase" on round advance + PC/manual turn snapshot & emergent turn evaluation
 Hooks.on('updateCombat', async (combat, updateData) => {
   if (!game.user.isGM) return;
   if (!('turn' in updateData) && !('round' in updateData)) return;
 
-  const combatant = combat.combatant;
-  const tokenDoc = combatant?.token;
-  if (!tokenDoc) return;
-
-  const snapshot = await Engine.recordTurnSnapshot(combatant);
-  const isNPC = !tokenDoc.actor?.hasPlayerOwner;
-
-  if (isNPC) {
-    const gmState = await Engine.getGMState();
-    const isRunning =
-      gmState.phase === HINTZ_MANOR.PHASES.PRE_MURDER ||
-      gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING ||
-      gmState.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED;
-
-    if (isRunning) {
-      const npcId = Engine.getNpcIdForToken(tokenDoc);
-      const activeSet = new Set(gmState.activeNpcIds || []);
-      if (npcId === 'lord-hintz' || !npcId || activeSet.size === 0 || activeSet.has(npcId)) {
-        const plan = await Engine.planNPCMovement(tokenDoc, gmState);
-        if (plan.suggestedRoom && plan.suggestedRoom !== snapshot?.room) {
-          const prefix = plan.moved ? 'Auto-moved' : 'Suggested next space';
-          ui.notifications.info(`🧭 ${tokenDoc.name}: ${prefix} -> ${plan.suggestedRoom} (${plan.pathReason})`);
-        }
+  if ('round' in updateData && (combat.round || 0) > 1) {
+    const autoRun = game.settings.get(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE);
+    if (autoRun) {
+      const batchResult = await Engine.executeNPCRound({ roundNumber: combat.round, source: 'combat' });
+      if (batchResult?.executed) {
+        ui.notifications.info(
+          `🎭 Manor Phase (Round ${batchResult.round}): ${batchResult.movedCount} NPC(s) moved.`
+        );
+        AppManager.refreshOpen();
+        return;
       }
     }
   }
 
-  await Engine.evaluateTurnEvents();
-  AppManager.refreshOpen();
+  if ('turn' in updateData) {
+    const tokenDoc = combat.combatant?.token;
+    if (tokenDoc) {
+      await Engine.recordTurnSnapshot(combat.combatant);
+    }
+    await Engine.evaluateTurnEvents();
+    AppManager.refreshOpen();
+  }
 });
 
 // Token movement snapshot & emergent turn evaluation
 Hooks.on('updateToken', async (tokenDoc, updateData) => {
-  if (!game.user.isGM) return;
+  if (!game.user.isGM || Engine._suppressTokenHook) return;
   if (!('x' in updateData || 'y' in updateData || 'elevation' in updateData || 'level' in updateData)) return;
 
   await Engine.recordTurnSnapshot(tokenDoc);
@@ -204,9 +197,12 @@ Hooks.on('createChatMessage', async (message) => {
   await Engine.handleAccusationMessage(message);
 });
 
-// Auto-refresh open panels when publicState or GM Case File changes
+// Auto-refresh open panels when publicState, Manor Phase toggle, or GM Case File changes
 Hooks.on('updateSetting', (setting) => {
-  if (setting.key === `${HINTZ_MANOR.ID}.${HINTZ_MANOR.SETTINGS.PUBLIC_STATE}`) {
+  if (
+    setting.key === `${HINTZ_MANOR.ID}.${HINTZ_MANOR.SETTINGS.PUBLIC_STATE}` ||
+    setting.key === `${HINTZ_MANOR.ID}.${HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE}`
+  ) {
     AppManager.refreshOpen();
   }
 });

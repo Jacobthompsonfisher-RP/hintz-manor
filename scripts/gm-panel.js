@@ -42,6 +42,8 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       importActors: GMMysteryPanel._onImportActors,
       spawnTokens: GMMysteryPanel._onSpawnTokens,
       preExploreFog: GMMysteryPanel._onPreExploreFog,
+      advanceNpcRound: GMMysteryPanel._onAdvanceNpcRound,
+      toggleAutoNpcMove: GMMysteryPanel._onToggleAutoNpcMove,
       announceBody: GMMysteryPanel._onAnnounceBody,
       resetMystery: GMMysteryPanel._onResetMystery,
       toggleItemLooted: GMMysteryPanel._onToggleItemLooted,
@@ -151,6 +153,12 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       isImported: Boolean(Importer.findActorForNPC(npc))
     }));
 
+    const currentRound = Engine.getCurrentRound(gmState);
+    const isActiveRoundPhase =
+      gmState.phase === HINTZ_MANOR.PHASES.PRE_MURDER ||
+      gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING ||
+      gmState.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED;
+
     return {
       activeTab: this.activeTab,
       isSetupTab: this.activeTab === 'setup',
@@ -170,6 +178,10 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       alliances: gmState.alliances || [],
       rivalries: gmState.rivalries || [],
       turnLogs: turnLogs.slice(-25).reverse(),
+      currentRound,
+      nextManorRound: (gmState.manorRound || 1) + 1,
+      canAdvanceRound: isActiveRoundPhase,
+      autoExecuteNpcMove: Boolean(game.settings.get(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE)),
       isSetup: gmState.phase === HINTZ_MANOR.PHASES.SETUP,
       isPreMurder: gmState.phase === HINTZ_MANOR.PHASES.PRE_MURDER,
       isWeaponHiding: gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING,
@@ -288,6 +300,22 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     await Importer.preExploreSceneFog(targetScene, { pulseLights: true });
     ui.notifications.info(`${HINTZ_MANOR.TITLE}: Pre-explored shared fog across "${targetScene.name}".`);
+    this.render();
+  }
+
+  static async _onAdvanceNpcRound(event) {
+    event.preventDefault();
+    const res = await Engine.executeNPCRound({ source: 'manual' });
+    if (!res?.executed) {
+      ui.notifications.warn(`${HINTZ_MANOR.TITLE}: Start a mystery round before advancing NPC movement.`);
+      return;
+    }
+    ui.notifications.info(`🎭 Manor Phase (Round ${res.round}): Moved ${res.movedCount} active NPC(s).`);
+    this.render();
+  }
+
+  static async _onToggleAutoNpcMove(_event, target) {
+    await game.settings.set(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE, Boolean(target.checked));
     this.render();
   }
 

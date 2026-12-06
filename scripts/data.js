@@ -19,9 +19,11 @@ export const HINTZ_MANOR = {
     ACCUSATION: 'accusation'
   },
   DEFAULTS: {
-    CO_TRAVEL_PROBABILITY: 0.5,
+    CO_TRAVEL_PROBABILITY: 0.15,
+    ALLY_CO_TRAVEL_PROBABILITY: 0.4,
     NOVELTY_WEIGHT: 0.7,
-    AUTO_EXECUTE_NPC_MOVE: false
+    AUTO_EXECUTE_NPC_MOVE: true,
+    MAX_TRANSIT_SQUARES: 8.5
   },
   PHASES: {
     SETUP: 'SETUP',
@@ -587,6 +589,81 @@ export const MANOR_SPACES = [
     defaultItems: []
   }
 ];
+
+export const TRANSIT_SPACES = [
+  'Basement Hall',
+  'Central Hall 1F',
+  'Staff Hallway',
+  'Landing',
+  'Roof Terrace'
+];
+
+export const PUBLIC_GATHERING_ROOMS = [
+  'Central Hall 1F',
+  'Den',
+  'Game Parlor',
+  'Dining Room',
+  'Ballroom'
+];
+
+export const LOW_TRAFFIC_SPACES = [
+  'Bathroom (1F West)',
+  'Bathroom (1F East)',
+  'Bathroom (2F NW)',
+  'Bathroom (2F NE)',
+  'Bathroom (2F SE)',
+  'Master Bath',
+  'Master Closet',
+  'Storage Shed'
+];
+
+export const ROLE_ROOM_PREFERENCES = {
+  Host: {
+    preferred: [
+      'Den', 'Game Parlor', 'Dining Room', 'Ballroom',
+      'Library 1F', 'Library 2F', 'Office', 'Master Bedroom',
+      'Gallery', 'Tearoom', 'Wine Cellar', 'Observatory'
+    ],
+    secondary: [
+      'Garden', 'Art Room', 'Greenhouse', 'Coat Check', 'Hedonism Room'
+    ],
+    avoided: [
+      'Staff Bedroom 1', 'Staff Bedroom 2', 'Staff Bedroom 3', 'Staff Bedroom 4',
+      'Staff Bedroom 5', 'Staff Bedroom 6', 'Staff Bedroom 7',
+      'Staff Hallway', 'Staff Kitchen/Dining', 'Laundry', 'Pantry', 'Storage Shed', 'Kitchen'
+    ]
+  },
+  Guest: {
+    preferred: [
+      'Game Parlor', 'Den', 'Dining Room', 'Ballroom',
+      'Library 1F', 'Library 2F', 'Gallery', 'Art Room',
+      'Garden', 'Tearoom', 'Greenhouse', 'Observatory'
+    ],
+    secondary: [
+      'Office', 'Master Bedroom', 'Wine Cellar', 'Laboratory', 'Hedonism Room', 'Coat Check',
+      'Guest Room 1', 'Guest Room 2', 'Guest Room 3', 'Guest Room 4', 'Guest Room 5', 'Guest Room 6'
+    ],
+    avoided: [
+      'Staff Bedroom 1', 'Staff Bedroom 2', 'Staff Bedroom 3', 'Staff Bedroom 4',
+      'Staff Bedroom 5', 'Staff Bedroom 6', 'Staff Bedroom 7',
+      'Staff Hallway', 'Staff Kitchen/Dining', 'Laundry'
+    ]
+  },
+  Staff: {
+    preferred: [
+      'Kitchen', 'Pantry', 'Laundry', 'Dining Room', 'Coat Check',
+      'Staff Kitchen/Dining', 'Wine Cellar', 'Central Hall 1F', 'Landing',
+      'Garden', 'Greenhouse', 'Storage Shed'
+    ],
+    secondary: [
+      'Ballroom', 'Game Parlor', 'Den', 'Library 1F', 'Library 2F', 'Tearoom',
+      'Gallery', 'Office', 'Master Bedroom', 'Laboratory', 'Hedonism Room', 'Observatory'
+    ],
+    avoided: [
+      'Master Closet', 'Master Bath'
+    ]
+  }
+};
 
 export const ROOM_GRAPH = {
   // Basement

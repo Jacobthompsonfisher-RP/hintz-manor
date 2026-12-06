@@ -1,13 +1,25 @@
-import { HINTZ_MANOR, MANOR_FLOORS, MANOR_SPACES, MOTIVE_TYPES, NPC_ROSTER, ROOM_GRAPH } from './data.js';
+import {
+  HINTZ_MANOR,
+  LOW_TRAFFIC_SPACES,
+  MANOR_FLOORS,
+  MANOR_SPACES,
+  MOTIVE_TYPES,
+  NPC_ROSTER,
+  PUBLIC_GATHERING_ROOMS,
+  ROLE_ROOM_PREFERENCES,
+  ROOM_GRAPH,
+  TRANSIT_SPACES
+} from './data.js';
 import { Importer } from './importer.js';
 
 /**
  * Engine manages world state (spoiler-free publicState + hidden GM-only JournalEntry),
  * multi-level room/sightline resolution, solo visit tracking, emergent retroactive murder,
- * weapon hiding, scavenger hunt item availability, NPC movement planning, and accusations.
+ * weapon hiding, scavenger hunt item availability, batch NPC round movement, and accusations.
  */
 export class Engine {
   static _queue = Promise.resolve();
+  static _suppressTokenHook = false;
 
   /**
    * Serializes async state mutations so concurrent token/turn updates never overwrite each other.
@@ -25,8 +37,8 @@ export class Engine {
    */
   static registerSettings() {
     game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.CO_TRAVEL_PROBABILITY, {
-      name: 'Co-Travel Probability',
-      hint: 'Odds (0.0 to 1.0) that an NPC will follow a character who recently left their room.',
+      name: 'Neutral Co-Travel Probability',
+      hint: 'Odds (0.0 to 1.0) that a neutral NPC follows someone who shared their room last round (allies use higher odds).',
       scope: 'world',
       config: true,
       type: Number,
@@ -45,8 +57,8 @@ export class Engine {
     });
 
     game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE, {
-      name: 'Auto-Execute NPC Moves',
-      hint: 'If enabled, active NPC tokens automatically move toward planned adjacent spaces on their combat turn.',
+      name: 'Auto-Run NPC Manor Phase Each Round',
+      hint: 'If enabled, all active NPCs automatically execute one movement round whenever Foundry Combat advances to a new round.',
       scope: 'world',
       config: true,
       type: Boolean,
@@ -175,6 +187,8 @@ export class Engine {
               roomItems: this.buildDefaultRoomItems(),
               soloVisits: [],
               turnLogs: [],
+              manorRound: 0,
+              lastExecutedCombatRound: null,
               solution: null
             }
           }
@@ -183,6 +197,16 @@ export class Engine {
     }
 
     return journal || null;
+  }
+
+  /**
+   * Returns the effective mystery round number (works with or without an active Foundry Combat).
+   * @param {Object|null} [gmState=null]
+   * @returns {number}
+   */
+  static getCurrentRound(gmState = null) {
+    const combatRound = game?.combat?.started ? (game.combat.round || 1) : 0;
+    return Math.max(combatRound, gmState?.manorRound || 1);
   }
 
   /**
@@ -202,6 +226,8 @@ export class Engine {
       roomItems: this.buildDefaultRoomItems(),
       soloVisits: [],
       turnLogs: [],
+      manorRound: 0,
+      lastExecutedCombatRound: null,
       solution: null,
       ...data
     });
@@ -312,6 +338,8 @@ export class Engine {
         roomItems: nextItems,
         soloVisits: [],
         turnLogs: [],
+        manorRound: 1,
+        lastExecutedCombatRound: null,
         solution: null
       });
 
@@ -366,6 +394,8 @@ export class Engine {
         roomItems: freshItems,
         soloVisits: [],
         turnLogs: [],
+        manorRound: 0,
+        lastExecutedCombatRound: null,
         solution: null
       });
 
@@ -614,8 +644,14 @@ export class Engine {
     for (const other of canvas.tokens.placeables) {
       if (other.id === sourceDoc.id || other.document.hidden) continue;
 
-      const targetCenter = other.center;
-      const otherElev = other.document.elevation ?? 0;
+      const oDoc = other.document || other;
+      const targetCenter = oDoc && typeof oDoc.x === 'number'
+        ? {
+            x: oDoc.x + ((oDoc.width || 1) * gridSize) / 2,
+            y: oDoc.y + ((oDoc.height || 1) * gridSize) / 2
+          }
+        : other.center;
+      const otherElev = oDoc?.elevation ?? 0;
       const otherRoom = this.getRoomAt(other);
 
       // Same floor sightline check
@@ -723,19 +759,24 @@ export class Engine {
   }
 
   /**
-   * Returns the immediate next room on the shortest path between startRoom and goalRoom.
+   * Returns the shortest path array [startRoom, ..., goalRoom] using BFS, or null if unreachable.
+   * @param {string} startRoom
+   * @param {string} goalRoom
+   * @param {string[]} [rooms]
+   * @returns {string[]|null}
    */
-  static bfsNextStep(startRoom, goalRoom, rooms = MANOR_SPACES.map(s => s.name)) {
-    if (!startRoom || !goalRoom || startRoom === goalRoom) return null;
+  static bfsShortestPath(startRoom, goalRoom, rooms = MANOR_SPACES.map(s => s.name)) {
+    if (!startRoom || !goalRoom) return null;
+    if (startRoom === goalRoom) return [startRoom];
     const adj = this.buildAdjacencyMap(rooms);
-    if (!adj.has(startRoom)) return adj.has(goalRoom) ? goalRoom : null;
+    if (!adj.has(startRoom) || !adj.has(goalRoom)) return null;
 
     const queue = [[startRoom]];
     const visited = new Set([startRoom]);
     while (queue.length > 0) {
       const path = queue.shift();
       const tail = path[path.length - 1];
-      if (tail === goalRoom) return path[1] || goalRoom;
+      if (tail === goalRoom) return path;
       for (const neighbor of adj.get(tail) || []) {
         if (!visited.has(neighbor)) {
           visited.add(neighbor);
@@ -744,6 +785,14 @@ export class Engine {
       }
     }
     return null;
+  }
+
+  /**
+   * Returns the immediate next room on the shortest path between startRoom and goalRoom.
+   */
+  static bfsNextStep(startRoom, goalRoom, rooms = MANOR_SPACES.map(s => s.name)) {
+    const path = this.bfsShortestPath(startRoom, goalRoom, rooms);
+    return path && path.length > 1 ? path[1] : null;
   }
 
   // --- TURN SNAPSHOTS, EMERGENT MURDER & WEAPON HIDING ---
@@ -760,8 +809,9 @@ export class Engine {
       const tokenDoc = entity?.token || entity;
       if (!tokenDoc) return null;
 
+      const gmState = await this.getGMState();
       const currentRoom = this.getRoomAt(tokenDoc);
-      const round = game.combat?.round || 1;
+      const round = this.getCurrentRound(gmState);
       const turn = game.combat?.turn || 0;
       const visibleTokens = this.getVisibleTokensFor(tokenDoc);
       const coOccupants = this.getTokensInRoom(currentRoom, tokenDoc.id);
@@ -780,7 +830,6 @@ export class Engine {
         isNPC
       };
 
-      const gmState = await this.getGMState();
       const logs = gmState.turnLogs || [];
       logs.push(logEntry);
       if (logs.length > 200) logs.splice(0, logs.length - 200);
@@ -824,13 +873,18 @@ export class Engine {
 
     return this._enqueue(async () => {
       const gmState = await this.getGMState();
-      const phase = gmState.phase;
-      if (phase === HINTZ_MANOR.PHASES.SETUP || phase === HINTZ_MANOR.PHASES.SOLVED) return null;
+      return await this.#evaluateTurnEventsInternal(gmState);
+    });
+  }
 
-      const round = game.combat?.round || 1;
-      const activeSet = new Set(gmState.activeNpcIds || []);
-      const spaceLookup = new Map(MANOR_SPACES.map(s => [s.name, s]));
-      const adjMap = this.buildAdjacencyMap();
+  static async #evaluateTurnEventsInternal(gmState) {
+    const phase = gmState.phase;
+    if (phase === HINTZ_MANOR.PHASES.SETUP || phase === HINTZ_MANOR.PHASES.SOLVED) return null;
+
+    const round = this.getCurrentRound(gmState);
+    const activeSet = new Set(gmState.activeNpcIds || []);
+    const spaceLookup = new Map(MANOR_SPACES.map(s => [s.name, s]));
+    const adjMap = this.buildAdjacencyMap();
 
       // 1. Track solo unseen visits in weapon-eligible rooms for active non-Hintz NPCs
       gmState.soloVisits = gmState.soloVisits || [];
@@ -1017,7 +1071,6 @@ export class Engine {
 
       await this.saveGMState(gmState);
       return null;
-    });
   }
 
   /**
@@ -1050,67 +1103,305 @@ export class Engine {
     });
   }
 
-  // --- CASCADING NPC MOVEMENT PLANNING ---
+  // --- BATCH MANOR PHASE & ROLE-AWARE NPC MOVEMENT PLANNING ---
 
   /**
-   * Plans and optionally executes the next room movement for an active NPC token.
-   * During WEAPON_HIDING, vectors the killer toward the nearest empty weapon-eligible room.
+   * Returns 'ally', 'rival', or null for two NPC names under the current Mystery Matrix.
+   * @param {string} nameA
+   * @param {string} nameB
+   * @param {Object} gmState
+   * @returns {'ally'|'rival'|null}
+   */
+  static getRelationship(nameA, nameB, gmState) {
+    if (!nameA || !nameB || nameA === nameB || !gmState) return null;
+    const matchPair = (list) => (list || []).some(
+      p => (p.char1 === nameA && p.char2 === nameB) || (p.char1 === nameB && p.char2 === nameA)
+    );
+    if (matchPair(gmState.alliances)) return 'ally';
+    if (matchPair(gmState.rivalries)) return 'rival';
+    return null;
+  }
+
+  /**
+   * Returns rectangle shapes on the active scene (Region shapes first, else MANOR_SPACES + padding offset).
+   * @param {string} roomName
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Array<{x:number,y:number,width:number,height:number}>}
+   */
+  static getRoomShapesOnScene(roomName, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const regions = activeScene?.regions;
+    const region = typeof regions?.find === 'function'
+      ? regions.find(r => r.name === roomName)
+      : Array.from(regions || []).find(r => r.name === roomName);
+
+    if (region?.shapes?.length) {
+      const rects = Array.from(region.shapes).filter(
+        s => typeof s.x === 'number' && typeof s.width === 'number'
+      );
+      if (rects.length > 0) {
+        return rects.map(s => ({ x: s.x, y: s.y, width: s.width, height: s.height }));
+      }
+    }
+
+    const { ox, oy } = Importer.getSceneOriginOffset(activeScene);
+    const space = MANOR_SPACES.find(s => s.name === roomName);
+    return (space?.shapes || []).map(s => ({
+      x: s.x + ox,
+      y: s.y + oy,
+      width: s.width,
+      height: s.height
+    }));
+  }
+
+  /**
+   * Estimates Euclidean grid distance from a canvas point/elevation to the nearest edge of targetRoomName,
+   * adding +2 squares per 10ft floor level change for stairs.
+   * @param {{x:number,y:number}} fromPoint
+   * @param {number} fromElev
+   * @param {string} targetRoomName
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {number}
+   */
+  static estimateMoveSquares(fromPoint, fromElev, targetRoomName, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const shapes = this.getRoomShapesOnScene(targetRoomName, activeScene);
+    const targetSpace = MANOR_SPACES.find(s => s.name === targetRoomName);
+    const targetElev = targetSpace?.elevation ?? fromElev ?? 0;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+
+    if (shapes.length === 0 || !fromPoint) return Infinity;
+    let minDistPx = Infinity;
+    for (const rect of shapes) {
+      const cx = Math.max(rect.x, Math.min(fromPoint.x, rect.x + rect.width));
+      const cy = Math.max(rect.y, Math.min(fromPoint.y, rect.y + rect.height));
+      const d = Math.hypot(fromPoint.x - cx, fromPoint.y - cy);
+      if (d < minDistPx) minDistPx = d;
+    }
+    const stairPenaltySquares = (Math.abs(targetElev - (fromElev ?? 0)) / 10) * 2;
+    return minDistPx / gridSize + stairPenaltySquares;
+  }
+
+  /**
+   * Computes valid single-round destinations: all 1-hop neighbors plus 2-hop rooms reached by passing
+   * through one adjacent transit hallway/landing within MAX_TRANSIT_SQUARES (~8.5 grid squares).
+   * @param {TokenDocument|Token} tokenDoc
+   * @param {string} currentRoom
+   * @param {Map<string, Set<string>>} adjMap
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Array<{room: string, viaHallway: string|null}>}
+   */
+  static getReachableMoves(tokenDoc, currentRoom, adjMap = this.buildAdjacencyMap(), scene = canvas?.scene) {
+    const doc = tokenDoc?.document || tokenDoc;
+    const activeScene = scene || canvas?.scene;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const fromPoint = {
+      x: (doc?.x ?? 0) + ((doc?.width || 1) * gridSize) / 2,
+      y: (doc?.y ?? 0) + ((doc?.height || 1) * gridSize) / 2
+    };
+    const fromElev = doc?.elevation ?? 0;
+    const maxSquares = HINTZ_MANOR.DEFAULTS.MAX_TRANSIT_SQUARES ?? 8.5;
+    const transitSet = new Set(TRANSIT_SPACES);
+
+    const direct = Array.from(adjMap.get(currentRoom) || []);
+    const options = direct.map(room => ({ room, viaHallway: null }));
+    const seenRooms = new Set([currentRoom, ...direct]);
+
+    for (const hallway of direct) {
+      if (!transitSet.has(hallway)) continue;
+      for (const hop2 of adjMap.get(hallway) || []) {
+        if (seenRooms.has(hop2) || transitSet.has(hop2)) continue;
+        const dist = this.estimateMoveSquares(fromPoint, fromElev, hop2, activeScene);
+        if (dist <= maxSquares) {
+          seenRooms.add(hop2);
+          options.push({ room: hop2, viaHallway: hallway });
+        }
+      }
+    }
+
+    if (options.length === 0) {
+      for (const space of MANOR_SPACES) {
+        if (space.name !== currentRoom) options.push({ room: space.name, viaHallway: null });
+      }
+    }
+
+    return options;
+  }
+
+  /**
+   * Scores a candidate space based on NPC role (Host / Guest / Staff), transit pass-through preference,
+   * and bathroom/bedroom dampening.
+   * @param {Object} npc
+   * @param {string} roomName
+   * @param {string} currentRoom
+   * @param {number} [consecutiveRoundsInRoom=1]
+   * @returns {number}
+   */
+  static getRoleRoomWeight(npc, roomName, currentRoom, consecutiveRoundsInRoom = 1) {
+    const category = npc?.category === 'Host' ? 'Host' : npc?.category === 'Staff' ? 'Staff' : 'Guest';
+    const prefs = ROLE_ROOM_PREFERENCES[category] || ROLE_ROOM_PREFERENCES.Guest;
+    const isTransit = TRANSIT_SPACES.includes(roomName);
+    const isLowTraffic = LOW_TRAFFIC_SPACES.includes(roomName);
+    const isBedroom = Boolean(MANOR_SPACES.find(s => s.name === roomName)?.bedroomGroup);
+
+    if (roomName === currentRoom) {
+      if (isTransit) return 0.08;
+      if (isLowTraffic || isBedroom) return 0.03;
+      if (consecutiveRoundsInRoom >= 2) return 0.1;
+      return 0.3;
+    }
+
+    let weight = 0.6;
+    if (prefs.preferred.includes(roomName)) weight = 2.0;
+    else if (prefs.secondary.includes(roomName)) weight = 1.0;
+    else if (prefs.avoided.includes(roomName)) weight = 0.08;
+
+    if (isTransit) weight *= category === 'Staff' ? 0.55 : 0.35;
+    if (isLowTraffic) weight *= 0.2;
+    else if (isBedroom) weight *= category === 'Guest' && roomName.startsWith('Guest Room') ? 0.35 : 0.15;
+
+    return weight;
+  }
+
+  /**
+   * Plans the next round destination for a single NPC token using role routines, 2-hop hallway transit,
+   * relationship co-travel/avoidance, and phase objectives (purely organic during PRE_MURDER).
    * @param {TokenDocument} tokenDoc
    * @param {Object} gmState
-   * @returns {Promise<{suggestedRoom: string, pathReason: string, moved: boolean}>}
+   * @param {Scene} [scene=canvas?.scene]
+   * @param {Object} [options]
+   * @param {number} [options.currentRound]
+   * @returns {Promise<{suggestedRoom: string, viaHallway: string|null, pathReason: string, moved: boolean}>}
    */
-  static async planNPCMovement(tokenDoc, gmState) {
-    const npcId = this.getNpcIdForToken(tokenDoc);
+  static async planNPCMovement(tokenDoc, gmState, scene = canvas?.scene, options = {}) {
+    const doc = tokenDoc?.document || tokenDoc;
+    const npcId = this.getNpcIdForToken(doc);
+    const npc = NPC_ROSTER.find(n => n.id === npcId) || { id: npcId, name: doc?.name || 'NPC', category: 'Guest' };
+    const currentRoom = this.getRoomAt(doc);
 
     // Dead victim never moves
-    if (npcId === 'lord-hintz' && gmState.solution) {
-      return { suggestedRoom: this.getRoomAt(tokenDoc), pathReason: 'Victim slain', moved: false };
+    if (npcId === 'lord-hintz' && gmState?.solution) {
+      return { suggestedRoom: currentRoom, viaHallway: null, pathReason: 'Victim slain', moved: false };
     }
 
     const allRooms = MANOR_SPACES.map(s => s.name);
-    const currentRoom = this.getRoomAt(tokenDoc);
-    const adj = this.buildAdjacencyMap(allRooms);
-    const neighbors = Array.from(adj.get(currentRoom) || []);
-    const reachable = neighbors.length > 0 ? neighbors : allRooms.filter(r => r !== currentRoom);
+    const adjMap = this.buildAdjacencyMap(allRooms);
+    const reachableOptions = this.getReachableMoves(doc, currentRoom, adjMap, scene);
+    const optionByRoom = new Map(reachableOptions.map(o => [o.room, o]));
 
-    const coTravelProb = game.settings.get(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.CO_TRAVEL_PROBABILITY) ?? 0.5;
-    const noveltyWeight = game.settings.get(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.NOVELTY_WEIGHT) ?? 0.7;
-    const autoMove = game.settings.get(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE) ?? false;
+    const readSetting = (key, fallback) => {
+      try {
+        return game?.settings?.get ? (game.settings.get(HINTZ_MANOR.ID, key) ?? fallback) : fallback;
+      } catch {
+        return fallback;
+      }
+    };
 
-    const turnLogs = gmState.turnLogs || [];
-    const currentRound = game.combat?.round || 1;
+    const coTravelProb = readSetting(HINTZ_MANOR.SETTINGS.CO_TRAVEL_PROBABILITY, HINTZ_MANOR.DEFAULTS.CO_TRAVEL_PROBABILITY);
+    const allyCoTravelProb = HINTZ_MANOR.DEFAULTS.ALLY_CO_TRAVEL_PROBABILITY ?? 0.4;
+    const noveltyWeight = readSetting(HINTZ_MANOR.SETTINGS.NOVELTY_WEIGHT, HINTZ_MANOR.DEFAULTS.NOVELTY_WEIGHT);
+
+    const turnLogs = gmState?.turnLogs || [];
+    const currentRound = options.currentRound ?? this.getCurrentRound(gmState);
+    const sol = gmState?.solution;
+
     let suggestedRoom = currentRoom;
-    let pathReason = 'Lingered in space';
+    let viaHallway = null;
+    let pathReason = `Lingered in ${currentRoom}`;
+    let decided = false;
 
-    // Priority 1: Killer seeking an empty room to hide the murder weapon!
-    const sol = gmState.solution;
-    if (gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING && sol && !sol.hiddenRoom && npcId === sol.killerId) {
+    const routeTowardGoal = (goalRoom) => {
+      if (optionByRoom.has(goalRoom)) {
+        return optionByRoom.get(goalRoom);
+      }
+      const path = this.bfsShortestPath(currentRoom, goalRoom, allRooms);
+      if (!path || path.length < 2) return null;
+      if (path.length >= 3 && TRANSIT_SPACES.includes(path[1]) && optionByRoom.has(path[2])) {
+        return optionByRoom.get(path[2]);
+      }
+      return optionByRoom.get(path[1]) || { room: path[1], viaHallway: null };
+    };
+
+    // Priority 1 (WEAPON_HIDING): Killer moves via true shortest path to the nearest empty weapon-eligible room
+    if (gmState?.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING && sol && !sol.hiddenRoom && npcId === sol.killerId) {
       const emptyTargets = MANOR_SPACES.filter(
         s => s.weaponEligible && s.name !== sol.murderRoom && this.getTokensInRoom(s.name).length === 0
       );
       if (emptyTargets.length > 0) {
-        // Pick an empty adjacent room first if available, else nearest BFS step
-        const adjEmpty = emptyTargets.find(s => reachable.includes(s.name));
-        if (adjEmpty) {
-          suggestedRoom = adjEmpty.name;
-          pathReason = `Seeking isolated room (${suggestedRoom}) to hide ${sol.weapon}`;
-        } else {
-          const step = this.bfsNextStep(currentRoom, emptyTargets[0].name, allRooms);
+        let bestGoal = null;
+        let bestDist = Infinity;
+        for (const t of emptyTargets) {
+          const directOpt = optionByRoom.get(t.name);
+          const dist = directOpt
+            ? (directOpt.viaHallway ? 1.5 : 1)
+            : (this.bfsShortestPath(currentRoom, t.name, allRooms)?.length ?? Infinity);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestGoal = t.name;
+          }
+        }
+        if (bestGoal) {
+          const step = routeTowardGoal(bestGoal);
           if (step) {
-            suggestedRoom = step;
-            pathReason = `Heading toward ${emptyTargets[0].name} to hide ${sol.weapon}`;
+            suggestedRoom = step.room;
+            viaHallway = step.viaHallway;
+            pathReason = suggestedRoom === bestGoal
+              ? `Seeking isolated room (${bestGoal}) to hide ${sol.weapon}`
+              : `Heading toward ${bestGoal} to hide ${sol.weapon}`;
+            decided = true;
           }
         }
       }
     }
 
-    // Priority 2: Co-Travel — follow someone who shared currentRoom recently and stepped to an adjacent space
-    if (suggestedRoom === currentRoom) {
+    // Priority 2 (BODY_DISCOVERED): Living NPCs converge on public gathering rooms and linger for questioning
+    if (!decided && gmState?.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED) {
+      const pool = PUBLIC_GATHERING_ROOMS.filter(r => r !== sol?.murderRoom);
+      const gatheringRooms = pool.length > 0 ? pool : PUBLIC_GATHERING_ROOMS;
+
+      if (gatheringRooms.includes(currentRoom)) {
+        const altGathering = reachableOptions.filter(o => gatheringRooms.includes(o.room));
+        if (altGathering.length > 0 && Math.random() < 0.2) {
+          const pick = altGathering[Math.floor(Math.random() * altGathering.length)];
+          suggestedRoom = pick.room;
+          viaHallway = pick.viaHallway;
+          pathReason = `Moved to public gathering space (${suggestedRoom})`;
+        } else {
+          suggestedRoom = currentRoom;
+          viaHallway = null;
+          pathReason = `Gathered in ${currentRoom} after body discovery`;
+        }
+        decided = true;
+      } else {
+        let bestGoal = null;
+        let bestDist = Infinity;
+        for (const gRoom of gatheringRooms) {
+          const path = this.bfsShortestPath(currentRoom, gRoom, allRooms);
+          const dist = path ? path.length : Infinity;
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestGoal = gRoom;
+          }
+        }
+        if (bestGoal) {
+          const step = routeTowardGoal(bestGoal);
+          if (step) {
+            suggestedRoom = step.room;
+            viaHallway = step.viaHallway;
+            pathReason = `Converging toward public gathering room (${bestGoal})`;
+            decided = true;
+          }
+        }
+      }
+    }
+
+    // Priority 3: Ally & Neutral Co-Travel (rivals never co-travel)
+    if (!decided) {
       const recentPartners = new Map();
       for (let i = turnLogs.length - 1; i >= 0; i--) {
         const log = turnLogs[i];
         if (log.round < currentRound - 1) break;
-        if (log.tokenId === tokenDoc.id) continue;
+        if (log.tokenId === doc?.id || log.actorName === npc.name) continue;
         if (!recentPartners.has(log.tokenId)) {
           recentPartners.set(log.tokenId, { latestRoom: log.room, name: log.actorName, sharedPrev: false });
         }
@@ -1118,87 +1409,378 @@ export class Engine {
       }
 
       const coCandidates = Array.from(recentPartners.values()).filter(
-        p => p.sharedPrev && p.latestRoom !== currentRoom && reachable.includes(p.latestRoom)
+        p => p.sharedPrev && p.latestRoom !== currentRoom && optionByRoom.has(p.latestRoom)
       );
+      const allyCandidates = coCandidates.filter(p => this.getRelationship(npc.name, p.name, gmState) === 'ally');
+      const neutralCandidates = coCandidates.filter(p => this.getRelationship(npc.name, p.name, gmState) === null);
 
-      if (coCandidates.length > 0 && Math.random() < coTravelProb) {
-        const partner = coCandidates[Math.floor(Math.random() * coCandidates.length)];
-        suggestedRoom = partner.latestRoom;
-        pathReason = `Co-traveling with ${partner.name}`;
+      if (allyCandidates.length > 0 && Math.random() < allyCoTravelProb) {
+        const partner = allyCandidates[Math.floor(Math.random() * allyCandidates.length)];
+        const opt = optionByRoom.get(partner.latestRoom);
+        suggestedRoom = opt.room;
+        viaHallway = opt.viaHallway;
+        pathReason = `Co-traveling with ally ${partner.name}`;
+        decided = true;
+      } else if (neutralCandidates.length > 0 && Math.random() < coTravelProb) {
+        const partner = neutralCandidates[Math.floor(Math.random() * neutralCandidates.length)];
+        const opt = optionByRoom.get(partner.latestRoom);
+        suggestedRoom = opt.room;
+        viaHallway = opt.viaHallway;
+        pathReason = `Following ${partner.name}`;
+        decided = true;
       }
     }
 
-    // Priority 3: Novelty-weighted exploration
-    if (suggestedRoom === currentRoom && reachable.length > 0) {
-      const visited = new Set(
-        turnLogs.filter(l => l.tokenId === tokenDoc.id || l.actorName === tokenDoc.name).map(l => l.room)
-      );
-      const candidates = [...reachable, currentRoom];
-      const weighted = candidates.map(room => {
-        let w = 1.0;
-        if (!visited.has(room)) w += noveltyWeight * 2.0;
-        else if (room === currentRoom) w = 0.25;
-        return { room, weight: w };
+    // Priority 4: Purely organic Role Routine + Novelty + Relationship weighting (no pull toward Hintz)
+    if (!decided && reachableOptions.length > 0) {
+      const npcLogs = turnLogs.filter(l => l.tokenId === doc?.id || l.actorName === npc.name);
+      const visited = new Set(npcLogs.map(l => l.room));
+      let consecutiveRounds = 0;
+      for (let i = npcLogs.length - 1; i >= 0; i--) {
+        if (npcLogs[i].room === currentRoom) consecutiveRounds += 1;
+        else break;
+      }
+
+      const candidates = [{ room: currentRoom, viaHallway: null }, ...reachableOptions];
+      const weighted = candidates.map(opt => {
+        let w = this.getRoleRoomWeight(npc, opt.room, currentRoom, consecutiveRounds);
+
+        if (opt.room !== currentRoom) {
+          if (!visited.has(opt.room)) {
+            w *= 1 + noveltyWeight * 1.5;
+          }
+          if (opt.viaHallway && !TRANSIT_SPACES.includes(opt.room)) {
+            w *= 1.1;
+          }
+
+          const occupants = this.getTokensInRoom(opt.room, doc?.id);
+          const hasAlly = occupants.some(t => this.getRelationship(npc.name, t.name, gmState) === 'ally');
+          const hasRival = occupants.some(t => this.getRelationship(npc.name, t.name, gmState) === 'rival');
+          if (hasAlly) w *= 1.4;
+          if (hasRival) w *= occupants.length <= 1 ? 0.15 : 0.6;
+          if (occupants.length >= 3) w *= 0.5;
+        }
+
+        return { opt, weight: Math.max(0.01, w) };
       });
-      const total = weighted.reduce((s, x) => s + x.weight, 0);
+
+      const total = weighted.reduce((sum, x) => sum + x.weight, 0);
       let roll = Math.random() * total;
+      let picked = weighted[weighted.length - 1].opt;
       for (const item of weighted) {
         roll -= item.weight;
         if (roll <= 0) {
-          suggestedRoom = item.room;
+          picked = item.opt;
           break;
         }
       }
-      pathReason = visited.has(suggestedRoom) ? `Moved to ${suggestedRoom}` : `Exploring unvisited ${suggestedRoom}`;
-    }
 
-    let moved = false;
-    if (autoMove && suggestedRoom && suggestedRoom !== currentRoom) {
-      moved = await this.moveTokenToRoom(tokenDoc, suggestedRoom);
-    }
-
-    return { suggestedRoom, pathReason, moved };
-  }
-
-  /**
-   * Moves a token into a grid-snapped point inside target roomName, updating elevation & level for multi-floor travel.
-   * @param {TokenDocument} tokenDoc
-   * @param {string} roomName
-   * @returns {Promise<boolean>}
-   */
-  static async moveTokenToRoom(tokenDoc, roomName) {
-    const space = MANOR_SPACES.find(s => s.name === roomName);
-    const { ox, oy } = Importer.getSceneOriginOffset(canvas.scene);
-    const region = canvas.scene?.regions?.find(r => r.name === roomName);
-    const shape = region?.shapes?.find?.(s => s.type === 'rectangle') || region?.shapes?.[0];
-
-    const bounds = shape && typeof shape.x === 'number'
-      ? { x: shape.x, y: shape.y, width: shape.width, height: shape.height }
-      : space?.shapes?.[0]
-        ? { x: space.shapes[0].x + ox, y: space.shapes[0].y + oy, width: space.shapes[0].width, height: space.shapes[0].height }
-        : null;
-
-    if (!bounds) return false;
-
-    const gridSize = canvas.grid?.size || 100;
-    const targetX = Math.round((bounds.x + bounds.width / 2 - gridSize / 2) / gridSize) * gridSize;
-    const targetY = Math.round((bounds.y + bounds.height / 2 - gridSize / 2) / gridSize) * gridSize;
-
-    const updateData = { x: targetX, y: targetY };
-    if (space) {
-      updateData.elevation = space.elevation;
-      const floorSpec = MANOR_FLOORS.find(f => f.key === space.floorKey);
-      const levelDoc = Array.from(canvas.scene?.levels || []).find(
-        l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === space.floorKey || l.name === floorSpec?.name
-      );
-      const tokenFields = foundry.documents?.BaseToken?.schema?.fields || {};
-      if ('level' in tokenFields && levelDoc) {
-        updateData.level = levelDoc.id;
+      suggestedRoom = picked.room;
+      viaHallway = picked.viaHallway;
+      if (suggestedRoom === currentRoom) {
+        pathReason = `Lingered in ${currentRoom}`;
+      } else if (viaHallway) {
+        pathReason = `Passed through ${viaHallway} to ${suggestedRoom}`;
+      } else {
+        pathReason = visited.has(suggestedRoom) ? `Moved to ${suggestedRoom}` : `Exploring unvisited ${suggestedRoom}`;
       }
     }
 
-    await tokenDoc.update(updateData);
+    return { suggestedRoom, viaHallway, pathReason, moved: false };
+  }
+
+  /**
+   * Finds an unoccupied grid-snapped cell inside roomName, choosing the rectangle closest to the token's
+   * current coordinates so multiple tokens never stack on the same square.
+   * @param {TokenDocument|Token} tokenDoc
+   * @param {string} roomName
+   * @param {Set<string>} [reservedCells=new Set()]
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {{x:number,y:number,elevation:number,level?:string}|null}
+   */
+  static findOpenCellInRoom(tokenDoc, roomName, reservedCells = new Set(), scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const shapes = this.getRoomShapesOnScene(roomName, activeScene);
+    if (shapes.length === 0) return null;
+
+    const space = MANOR_SPACES.find(s => s.name === roomName);
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const curDoc = tokenDoc?.document || tokenDoc;
+    const curCenterX = (curDoc?.x ?? 0) + ((curDoc?.width || 1) * gridSize) / 2;
+    const curCenterY = (curDoc?.y ?? 0) + ((curDoc?.height || 1) * gridSize) / 2;
+    const targetElev = space?.elevation ?? curDoc?.elevation ?? 0;
+
+    // Nearest sub-rectangle edge first for multi-rectangle rooms (Garden, Landing, Roof Terrace)
+    const distToRect = (r) => {
+      const cx = Math.max(r.x, Math.min(curCenterX, r.x + r.width));
+      const cy = Math.max(r.y, Math.min(curCenterY, r.y + r.height));
+      return Math.hypot(curCenterX - cx, curCenterY - cy);
+    };
+    const sortedShapes = [...shapes].sort((a, b) => distToRect(a) - distToRect(b));
+
+    const levels = Array.from(activeScene?.levels || []);
+    const floorSpec = space ? MANOR_FLOORS.find(f => f.key === space.floorKey) : null;
+    const levelDoc = space
+      ? levels.find(l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === space.floorKey || l.name === floorSpec?.name)
+      : null;
+    const tokenFields = foundry?.documents?.BaseToken?.schema?.fields || {};
+
+    let chosenX = null;
+    let chosenY = null;
+
+    for (const rect of sortedShapes) {
+      const minCol = Math.floor(rect.x / gridSize);
+      const maxCol = Math.floor((rect.x + rect.width - 1) / gridSize);
+      const minRow = Math.floor(rect.y / gridSize);
+      const maxRow = Math.floor((rect.y + rect.height - 1) / gridSize);
+      const rectCenterX = rect.x + rect.width / 2;
+      const rectCenterY = rect.y + rect.height / 2;
+      const anchorX = rect.width > 1200
+        ? Math.max(rect.x + gridSize, Math.min(curCenterX, rect.x + rect.width - gridSize))
+        : rectCenterX;
+      const anchorY = rect.height > 1200
+        ? Math.max(rect.y + gridSize, Math.min(curCenterY, rect.y + rect.height - gridSize))
+        : rectCenterY;
+
+      const cells = [];
+      for (let col = minCol; col <= maxCol; col++) {
+        for (let row = minRow; row <= maxRow; row++) {
+          const tx = col * gridSize;
+          const ty = row * gridSize;
+          const cx = tx + gridSize / 2;
+          const cy = ty + gridSize / 2;
+          if (cx >= rect.x && cx < rect.x + rect.width && cy >= rect.y && cy < rect.y + rect.height) {
+            const d2 = (cx - anchorX) ** 2 + (cy - anchorY) ** 2;
+            cells.push({ x: tx, y: ty, d2 });
+          }
+        }
+      }
+      cells.sort((a, b) => a.d2 - b.d2);
+
+      for (const cell of cells) {
+        const key = `${cell.x},${cell.y},${targetElev}`;
+        if (!reservedCells.has(key)) {
+          reservedCells.add(key);
+          chosenX = cell.x;
+          chosenY = cell.y;
+          break;
+        }
+      }
+      if (chosenX !== null) break;
+    }
+
+    if (chosenX === null) {
+      const r0 = sortedShapes[0];
+      chosenX = Math.round((r0.x + r0.width / 2 - gridSize / 2) / gridSize) * gridSize;
+      chosenY = Math.round((r0.y + r0.height / 2 - gridSize / 2) / gridSize) * gridSize;
+      reservedCells.add(`${chosenX},${chosenY},${targetElev}`);
+    }
+
+    const result = { x: chosenX, y: chosenY, elevation: targetElev };
+    if ('level' in tokenFields && levelDoc) {
+      result.level = levelDoc.id;
+    }
+    return result;
+  }
+
+  /**
+   * Moves a single token into an unoccupied grid cell inside target roomName, updating elevation & level.
+   * @param {TokenDocument|Token} tokenDoc
+   * @param {string} roomName
+   * @param {Set<string>|null} [reservedCells=null]
+   * @returns {Promise<boolean>}
+   */
+  static async moveTokenToRoom(tokenDoc, roomName, reservedCells = null) {
+    const doc = tokenDoc?.document || tokenDoc;
+    const scene = doc?.parent || canvas?.scene;
+    if (!doc || !scene) return false;
+
+    const occupied = reservedCells || new Set();
+    if (!reservedCells) {
+      for (const t of Array.from(scene.tokens || [])) {
+        if (t.id !== doc.id && !t.hidden) {
+          occupied.add(`${t.x},${t.y},${t.elevation ?? 0}`);
+        }
+      }
+    }
+
+    const placement = this.findOpenCellInRoom(doc, roomName, occupied, scene);
+    if (!placement) return false;
+
+    await doc.update(placement);
     return true;
+  }
+
+  /**
+   * Executes one batch "Manor Phase" round for Lord Hintz (while alive) + all active cast NPCs:
+   * plans moves, atomically updates token positions without stacking, logs witness sightings
+   * (including hallway transit), and evaluates emergent solo visits / murder / hiding / discovery.
+   * @param {Object} [options]
+   * @param {number|null} [options.roundNumber=null]
+   * @param {'combat'|'manual'} [options.source='manual']
+   * @returns {Promise<{executed: boolean, reason?: string, round?: number, movedCount?: number, results?: Array, murderSolution?: Object|null}>}
+   */
+  static async executeNPCRound({ roundNumber = null, source = 'manual' } = {}) {
+    if (!game.user?.isGM || !canvas?.ready || !canvas.scene) {
+      return { executed: false, reason: 'not_ready' };
+    }
+
+    return this._enqueue(async () => {
+      const gmState = await this.getGMState();
+      const phase = gmState.phase;
+      if (
+        phase !== HINTZ_MANOR.PHASES.PRE_MURDER &&
+        phase !== HINTZ_MANOR.PHASES.WEAPON_HIDING &&
+        phase !== HINTZ_MANOR.PHASES.BODY_DISCOVERED
+      ) {
+        return { executed: false, reason: 'inactive_phase' };
+      }
+
+      if (source === 'combat' && roundNumber != null && gmState.lastExecutedCombatRound === roundNumber) {
+        return { executed: false, reason: 'already_ran_round' };
+      }
+
+      const prevRound = gmState.manorRound || 1;
+      const nextRound = source === 'combat' && roundNumber != null
+        ? Math.max(roundNumber, prevRound)
+        : prevRound + 1;
+
+      const activeSet = new Set(gmState.activeNpcIds || []);
+      const movingTokens = canvas.tokens.placeables.filter(t => {
+        if (t.document.hidden || t.actor?.hasPlayerOwner) return false;
+        const npcId = this.getNpcIdForToken(t);
+        if (!npcId) return false;
+        if (npcId === 'lord-hintz') return !gmState.solution;
+        return activeSet.size === 0 || activeSet.has(npcId);
+      });
+
+      const movingIds = new Set(movingTokens.map(t => t.id));
+      const reservedCells = new Set();
+      for (const t of canvas.tokens.placeables) {
+        if (!t.document.hidden && !movingIds.has(t.id)) {
+          reservedCells.add(`${t.document.x},${t.document.y},${t.document.elevation ?? 0}`);
+        }
+      }
+
+      const tokenUpdates = [];
+      const results = [];
+
+      for (const token of movingTokens) {
+        const fromRoom = this.getRoomAt(token.document);
+        const plan = await this.planNPCMovement(token.document, gmState, canvas.scene, { currentRound: nextRound });
+        const targetRoom = plan.suggestedRoom || fromRoom;
+
+        if (targetRoom !== fromRoom) {
+          const cell = this.findOpenCellInRoom(token.document, targetRoom, reservedCells, canvas.scene);
+          if (cell) {
+            tokenUpdates.push({ _id: token.id, ...cell });
+            results.push({
+              token,
+              npcId: this.getNpcIdForToken(token),
+              fromRoom,
+              toRoom: targetRoom,
+              viaHallway: plan.viaHallway,
+              pathReason: plan.pathReason,
+              moved: true
+            });
+            continue;
+          }
+        }
+
+        reservedCells.add(`${token.document.x},${token.document.y},${token.document.elevation ?? 0}`);
+        results.push({
+          token,
+          npcId: this.getNpcIdForToken(token),
+          fromRoom,
+          toRoom: fromRoom,
+          viaHallway: null,
+          pathReason: plan.pathReason,
+          moved: false
+        });
+      }
+
+      if (tokenUpdates.length > 0) {
+        this._suppressTokenHook = true;
+        try {
+          await canvas.scene.updateEmbeddedDocuments('Token', tokenUpdates);
+        } finally {
+          this._suppressTokenHook = false;
+        }
+      }
+
+      gmState.manorRound = nextRound;
+      if (source === 'combat' && roundNumber != null) {
+        gmState.lastExecutedCombatRound = roundNumber;
+      }
+
+      const turnLogs = gmState.turnLogs || [];
+      const publicState = this.getPublicState();
+      const witnessLogs = publicState.playerWitnessLogs || [];
+      let publicDirty = false;
+
+      for (const res of results) {
+        const doc = res.token.document;
+        const visibleTokens = this.getVisibleTokensFor(doc);
+        const coOccupants = this.getTokensInRoom(res.toRoom, doc.id);
+
+        turnLogs.push({
+          id: foundry.utils.randomID(),
+          timestamp: Date.now(),
+          round: nextRound,
+          turn: 0,
+          tokenId: doc.id,
+          actorName: doc.name || 'Unknown',
+          room: res.toRoom,
+          viaHallway: res.viaHallway,
+          moveReason: res.pathReason,
+          visibleTokenNames: visibleTokens.map(t => t.name),
+          coOccupantNames: coOccupants.map(t => t.name),
+          isNPC: true
+        });
+
+        const hallwayPlayers = res.viaHallway
+          ? this.getTokensInRoom(res.viaHallway).filter(t => t.actor?.hasPlayerOwner)
+          : [];
+        const witnessedAtDest =
+          visibleTokens.some(t => t.actor?.hasPlayerOwner) ||
+          coOccupants.some(t => t.actor?.hasPlayerOwner);
+
+        if (witnessedAtDest || hallwayPlayers.length > 0) {
+          const viewerNames = Array.from(
+            new Set([
+              ...visibleTokens.filter(t => t.actor?.hasPlayerOwner).map(t => t.name),
+              ...coOccupants.filter(t => t.actor?.hasPlayerOwner).map(t => t.name),
+              ...hallwayPlayers.map(t => `${t.name} (in ${res.viaHallway})`)
+            ])
+          );
+          witnessLogs.push({
+            round: nextRound,
+            actorName: doc.name || 'Unknown',
+            room: res.toRoom,
+            witnesses: viewerNames.join(', ') || 'None in sight'
+          });
+          publicDirty = true;
+        }
+      }
+
+      if (turnLogs.length > 200) turnLogs.splice(0, turnLogs.length - 200);
+      gmState.turnLogs = turnLogs;
+
+      if (publicDirty) {
+        if (witnessLogs.length > 100) witnessLogs.splice(0, witnessLogs.length - 100);
+        publicState.playerWitnessLogs = witnessLogs;
+        await this.savePublicState(publicState);
+      }
+
+      const murderSolution = await this.#evaluateTurnEventsInternal(gmState);
+      return {
+        executed: true,
+        round: nextRound,
+        movedCount: tokenUpdates.length,
+        results,
+        murderSolution
+      };
+    });
   }
 
   // --- FORMAL ACCUSATIONS & NOTEBOOK ---

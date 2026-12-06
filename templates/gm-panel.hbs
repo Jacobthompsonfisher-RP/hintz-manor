@@ -61,6 +61,7 @@
             {{#if isWeaponHiding}}<span class="hm-badge hm-badge-danger">MURDER COMMITTED — HIDING WEAPON</span>{{/if}}
             {{#if isBodyDiscovered}}<span class="hm-badge hm-badge-danger">BODY DISCOVERED — INVESTIGATION</span>{{/if}}
             {{#if isSolved}}<span class="hm-badge hm-badge-ok">SOLVED</span>{{/if}}
+            {{#if canAdvanceRound}}<span class="hm-badge hm-badge-ok">Round {{currentRound}}</span>{{/if}}
           </p>
           {{#if gmState.solution}}
             <p class="hm-detail-line hm-highlight-danger"><strong>Killer:</strong> {{gmState.solution.killerName}} ({{gmState.solution.motive}})</p>
@@ -77,7 +78,16 @@
           {{else}}
             <p class="hm-muted-text">No killer or weapon is pre-selected. Murder emerges automatically when an active NPC with a prior solo weapon room catches Hintz alone &amp; unseen with no neighbor within 1 move.</p>
           {{/if}}
+          <label class="hm-cast-item" style="margin-top: 0.45rem;">
+            <input type="checkbox" data-action="toggleAutoNpcMove" {{#if autoExecuteNpcMove}}checked{{/if}} />
+            <span>Auto-run Manor Phase on each Combat Round advance</span>
+          </label>
           <div class="hm-btn-group" style="margin-top: 0.6rem;">
+            {{#if canAdvanceRound}}
+              <button type="button" class="hm-btn-primary" data-action="advanceNpcRound">
+                <i class="fa-solid fa-shoe-prints"></i> Advance NPC Round (R{{nextManorRound}})
+              </button>
+            {{/if}}
             {{#if canAnnounceBody}}
               <button type="button" class="hm-btn-primary" data-action="announceBody">
                 <i class="fa-solid fa-bullhorn"></i> Announce Body Discovered
@@ -216,6 +226,11 @@
     {{#if isKnowledgeTab}}
       <div class="hm-section-toolbar">
         <h3><i class="fa-solid fa-eye"></i> Per-Turn NPC Travel, Solo Weapon Rooms &amp; Sightlines</h3>
+        {{#if canAdvanceRound}}
+          <button type="button" class="hm-btn-primary" data-action="advanceNpcRound">
+            <i class="fa-solid fa-shoe-prints"></i> Advance NPC Round (R{{nextManorRound}})
+          </button>
+        {{/if}}
       </div>
 
       <div class="hm-card-grid">
@@ -245,6 +260,7 @@
             </div>
             <div class="hm-log-body">
               Sightlines: {{#if visibleTokenNames}}{{visibleTokenNames}}{{else}}None{{/if}}
+              {{#if moveReason}} &bull; <em>{{moveReason}}</em>{{/if}}
             </div>
           </div>
         {{else}}
