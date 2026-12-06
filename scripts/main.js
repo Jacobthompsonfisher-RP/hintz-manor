@@ -152,7 +152,7 @@ Hooks.on('getSceneControlButtons', (controls) => {
   }
 });
 
-// Combat turn snapshot, NPC movement suggestion/execution, and crime check
+// Combat turn snapshot, NPC movement suggestion/execution, and emergent turn evaluation
 Hooks.on('updateCombat', async (combat, updateData) => {
   if (!game.user.isGM) return;
   if (!('turn' in updateData) && !('round' in updateData)) return;
@@ -166,27 +166,35 @@ Hooks.on('updateCombat', async (combat, updateData) => {
 
   if (isNPC) {
     const gmState = await Engine.getGMState();
-    const publicState = Engine.getPublicState();
-    if (publicState.status === HINTZ_MANOR.STATUS.IN_PROGRESS) {
-      const plan = await Engine.planNPCMovement(tokenDoc, gmState);
-      if (plan.suggestedRoom && plan.suggestedRoom !== snapshot?.room) {
-        const prefix = plan.moved ? 'Auto-moved' : 'Suggested next room';
-        ui.notifications.info(`🧭 ${tokenDoc.name}: ${prefix} -> ${plan.suggestedRoom} (${plan.pathReason})`);
+    const isRunning =
+      gmState.phase === HINTZ_MANOR.PHASES.PRE_MURDER ||
+      gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING ||
+      gmState.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED;
+
+    if (isRunning) {
+      const npcId = Engine.getNpcIdForToken(tokenDoc);
+      const activeSet = new Set(gmState.activeNpcIds || []);
+      if (npcId === 'lord-hintz' || !npcId || activeSet.size === 0 || activeSet.has(npcId)) {
+        const plan = await Engine.planNPCMovement(tokenDoc, gmState);
+        if (plan.suggestedRoom && plan.suggestedRoom !== snapshot?.room) {
+          const prefix = plan.moved ? 'Auto-moved' : 'Suggested next space';
+          ui.notifications.info(`🧭 ${tokenDoc.name}: ${prefix} -> ${plan.suggestedRoom} (${plan.pathReason})`);
+        }
       }
     }
   }
 
-  await Engine.evaluateCrimeOpportunity();
+  await Engine.evaluateTurnEvents();
   AppManager.refreshOpen();
 });
 
-// Token movement snapshot & crime opportunity evaluation
+// Token movement snapshot & emergent turn evaluation
 Hooks.on('updateToken', async (tokenDoc, updateData) => {
   if (!game.user.isGM) return;
   if (!('x' in updateData || 'y' in updateData || 'elevation' in updateData || 'level' in updateData)) return;
 
   await Engine.recordTurnSnapshot(tokenDoc);
-  await Engine.evaluateCrimeOpportunity();
+  await Engine.evaluateTurnEvents();
   AppManager.refreshOpen();
 });
 

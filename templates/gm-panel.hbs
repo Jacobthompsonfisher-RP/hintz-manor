@@ -1,21 +1,24 @@
 <div class="hintz-manor-app">
   <div class="hintz-manor-header">
     <h2><i class="fa-solid fa-masks-theater"></i> Hintz Manor Control Center</h2>
-    <div class="hintz-manor-subtitle">Clue-Style Automated Murder Mystery Engine for Foundry V14</div>
+    <div class="hintz-manor-subtitle">Emergent Murder Opportunity &amp; Scavenger Hunt Mystery Engine (Foundry V14)</div>
   </div>
 
   <nav class="hm-tab-nav">
     <button type="button" class="hm-tab-btn {{#if isSetupTab}}active{{/if}}" data-action="switchTab" data-tab="setup">
-      <i class="fa-solid fa-sliders"></i> Mystery Setup
+      <i class="fa-solid fa-sliders"></i> Setup &amp; Cast
+    </button>
+    <button type="button" class="hm-tab-btn {{#if isWeaponsTab}}active{{/if}}" data-action="switchTab" data-tab="weapons">
+      <i class="fa-solid fa-magnifying-glass"></i> Room Weapons &amp; Hunt
     </button>
     <button type="button" class="hm-tab-btn {{#if isMotivesTab}}active{{/if}}" data-action="switchTab" data-tab="motives">
-      <i class="fa-solid fa-network-wired"></i> Motive &amp; Relationships
+      <i class="fa-solid fa-network-wired"></i> Motives
     </button>
     <button type="button" class="hm-tab-btn {{#if isKnowledgeTab}}active{{/if}}" data-action="switchTab" data-tab="knowledge">
-      <i class="fa-solid fa-eye"></i> Travel &amp; Sightlines
+      <i class="fa-solid fa-eye"></i> Solo Visits &amp; Logs
     </button>
     <button type="button" class="hm-tab-btn {{#if isRosterTab}}active{{/if}}" data-action="switchTab" data-tab="roster">
-      <i class="fa-solid fa-users"></i> 13-NPC Roster ({{importedCount}}/13)
+      <i class="fa-solid fa-users"></i> Roster ({{importedCount}}/13)
     </button>
   </nav>
 
@@ -23,13 +26,16 @@
     {{#if isSetupTab}}
       <div class="hm-grid-two">
         <div class="hm-card">
-          <div class="hm-card-header"><span><i class="fa-solid fa-bolt"></i> 1-Click Setup &amp; Assets</span></div>
+          <div class="hm-card-header"><span><i class="fa-solid fa-bolt"></i> Setup &amp; Scene Import</span></div>
           <p class="hm-muted-text">
-            Imports all 13 NPC Actors, creates the unified 4-Level Hintz Manor Scene (Basement, 1F, 2F, Roof) with starter Room Regions, spawns all 13 Tokens, and randomizes a fresh mystery.
+            Creates the unified 4-Level Manor Scene (Basement, 1F, 2F with transparent cutouts, Roof with invisible parapets), spawns Lord Hintz + your active cast, rolls motives, and starts emergent tracking.
           </p>
           <div class="hm-btn-group">
             <button type="button" class="hm-btn-primary" data-action="oneClickSetup">
               <i class="fa-solid fa-dice"></i> 1-Click Full Setup &amp; Start
+            </button>
+            <button type="button" class="hm-btn-secondary" data-action="startTrackingOnly">
+              <i class="fa-solid fa-play"></i> Start Round on Current Scene
             </button>
             <button type="button" class="hm-btn-secondary" data-action="importManorScene">
               <i class="fa-solid fa-map-location-dot"></i> Import 4-Level Manor Scene
@@ -38,33 +44,42 @@
               <i class="fa-solid fa-user-plus"></i> Import 13 NPC Actors
             </button>
             <button type="button" class="hm-btn-secondary" data-action="spawnTokens">
-              <i class="fa-solid fa-chess-pawn"></i> Spawn 13 Tokens on Scene
+              <i class="fa-solid fa-chess-pawn"></i> Spawn Active Tokens
             </button>
           </div>
         </div>
 
         <div class="hm-card">
-          <div class="hm-card-header"><span><i class="fa-solid fa-shield-halved"></i> Case Status</span></div>
+          <div class="hm-card-header"><span><i class="fa-solid fa-shield-halved"></i> Live Case Status</span></div>
           <p>
-            <strong>Status:</strong>
-            {{#if isSetup}}<span class="hm-badge hm-badge-warn">SETUP MODE</span>{{/if}}
-            {{#if isInProgress}}<span class="hm-badge hm-badge-ok">IN PROGRESS</span>{{/if}}
-            {{#if isCrimeCommitted}}<span class="hm-badge hm-badge-danger">CRIME COMMITTED</span>{{/if}}
+            <strong>Phase:</strong>
+            {{#if isSetup}}<span class="hm-badge hm-badge-warn">SETUP</span>{{/if}}
+            {{#if isPreMurder}}<span class="hm-badge hm-badge-ok">PRE-MURDER (Tracking Solo Opportunities)</span>{{/if}}
+            {{#if isWeaponHiding}}<span class="hm-badge hm-badge-danger">MURDER COMMITTED — HIDING WEAPON</span>{{/if}}
+            {{#if isBodyDiscovered}}<span class="hm-badge hm-badge-danger">BODY DISCOVERED — INVESTIGATION</span>{{/if}}
             {{#if isSolved}}<span class="hm-badge hm-badge-ok">SOLVED</span>{{/if}}
           </p>
-          {{#if gmState.killerName}}
-            <p class="hm-detail-line"><strong>Secret Killer:</strong> {{gmState.killerName}}</p>
-            <p class="hm-detail-line"><strong>Target Victim:</strong> {{gmState.victimName}}</p>
-            <p class="hm-detail-line"><strong>Murder Weapon:</strong> {{gmState.requiredWeapon}} (in {{weaponRoom}})</p>
-          {{else}}
-            <p class="hm-muted-text">No active mystery started yet.</p>
-          {{/if}}
           {{#if gmState.solution}}
-            <p class="hm-detail-line hm-highlight-danger">
-              <strong>Locked Solution:</strong> {{gmState.solution.killerName}} slew {{gmState.solution.victimName}} in {{gmState.solution.room}} with {{gmState.solution.weapon}} (Round {{gmState.solution.round}}).
+            <p class="hm-detail-line hm-highlight-danger"><strong>Killer:</strong> {{gmState.solution.killerName}} ({{gmState.solution.motive}})</p>
+            <p class="hm-detail-line"><strong>Weapon:</strong> {{gmState.solution.weapon}} (Origin: <strong>{{gmState.solution.originRoom}}</strong>)</p>
+            <p class="hm-detail-line"><strong>Crime Scene:</strong> {{gmState.solution.murderRoom}} (Round {{gmState.solution.murderRound}})</p>
+            <p class="hm-detail-line">
+              <strong>Hidden Location:</strong>
+              {{#if gmState.solution.hiddenRoom}}
+                {{gmState.solution.hiddenRoom}} (Round {{gmState.solution.hiddenRound}})
+              {{else}}
+                <em>Seeking empty room on next turn...</em>
+              {{/if}}
             </p>
+          {{else}}
+            <p class="hm-muted-text">No killer or weapon is pre-selected. Murder emerges automatically when an active NPC with a prior solo weapon room catches Hintz alone &amp; unseen with no neighbor within 1 move.</p>
           {{/if}}
           <div class="hm-btn-group" style="margin-top: 0.6rem;">
+            {{#if canAnnounceBody}}
+              <button type="button" class="hm-btn-primary" data-action="announceBody">
+                <i class="fa-solid fa-bullhorn"></i> Announce Body Discovered
+              </button>
+            {{/if}}
             <button type="button" class="hm-btn-secondary" data-action="resetMystery">
               <i class="fa-solid fa-rotate-left"></i> Reset Mystery
             </button>
@@ -73,44 +88,76 @@
       </div>
 
       <div class="hm-card" style="margin-top: 0.8rem;">
-        <div class="hm-card-header"><span><i class="fa-solid fa-sliders"></i> Manual Mystery Configuration</span></div>
-        <div class="hm-form-row">
-          <div class="hm-form-group">
-            <label>Secret Killer</label>
-            <select name="killerId">
-              {{#each suspectOptions}}
-                <option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>
-              {{/each}}
-            </select>
+        <div class="hm-card-header">
+          <span><i class="fa-solid fa-user-check"></i> Active Cast Selection ({{activeCount}}/12 Suspects + Lord Hintz)</span>
+          <div class="hm-btn-group">
+            <button type="button" class="hm-btn-mini" data-action="selectAllNpcs">All 12</button>
+            <button type="button" class="hm-btn-mini" data-action="selectGuestsPlusTwoStaff">Guests + 2 Random Staff</button>
           </div>
-          <div class="hm-form-group">
-            <label>Target Victim</label>
-            <select name="victimId">
-              {{#each victimOptions}}
-                <option value="{{id}}" {{#if selected}}selected{{/if}}>{{name}}</option>
-              {{/each}}
-            </select>
-          </div>
-          <div class="hm-form-group">
-            <label>Crime Weapon</label>
-            <select name="requiredWeapon">
-              {{#each weaponOptions}}
-                <option value="{{name}}" {{#if selected}}selected{{/if}}>{{name}}</option>
-              {{/each}}
-            </select>
-          </div>
-          <div class="hm-form-group">
-            <label>Weapon Hiding Room</label>
-            <select name="weaponRoom">
-              {{#each roomOptions}}
-                <option value="{{name}}" {{#if selected}}selected{{/if}}>{{name}}</option>
-              {{/each}}
-            </select>
-          </div>
-          <button type="button" class="hm-btn-primary" data-action="startCustomMystery">
-            <i class="fa-solid fa-play"></i> Start Custom Mystery
-          </button>
         </div>
+        <div class="hm-cast-grid">
+          {{#each activeCastCheckboxes}}
+            <label class="hm-cast-item">
+              <input type="checkbox" data-action="toggleActiveNpc" data-npc-id="{{id}}" {{#if checked}}checked{{/if}} />
+              <span>{{name}}</span>
+              <span class="hm-muted-text">({{category}})</span>
+            </label>
+          {{/each}}
+        </div>
+      </div>
+    {{/if}}
+
+    {{#if isWeaponsTab}}
+      <div class="hm-section-toolbar">
+        <h3><i class="fa-solid fa-magnifying-glass"></i> Room Weapons &amp; Scavenger Hunt Tracker</h3>
+        <div class="hm-btn-group">
+          {{#each floorFilters}}
+            <button type="button" class="hm-btn-secondary {{#if active}}hm-filter-active{{/if}}" data-action="filterWeaponFloor" data-floor="{{key}}">{{label}}</button>
+          {{/each}}
+        </div>
+      </div>
+      <p class="hm-muted-text" style="margin-bottom: 0.6rem;">
+        Click any item pill to toggle <strong>Taken by Player (Scavenger Hunt)</strong>, removing that room's copy from killer eligibility. Every weapon-eligible room includes Candlestick by default.
+      </p>
+
+      <div class="hm-card-grid">
+        {{#each roomWeaponCards}}
+          <div class="hm-card">
+            <div class="hm-card-header">
+              <span>{{roomName}}</span>
+              <span class="hm-badge hm-badge-warn">{{floorName}}</span>
+            </div>
+            <div class="hm-weapon-list">
+              {{#each items}}
+                <div class="hm-weapon-row">
+                  <button type="button"
+                    class="hm-status-btn {{#if isLooted}}looted{{/if}} {{#if isMurderOrigin}}murder-origin{{/if}} {{#if isHiddenWeapon}}hidden-weapon{{/if}}"
+                    data-action="toggleItemLooted" data-room="{{../roomName}}" data-item-id="{{id}}"
+                    title="Click to toggle Scavenger Hunt pickup">
+                    {{#if isLooted}}<i class="fa-solid fa-hand-holding"></i> {{name}} [Looted]
+                    {{else if isMurderOrigin}}<i class="fa-solid fa-skull"></i> {{name}} [Killer Took]
+                    {{else if isHiddenWeapon}}<i class="fa-solid fa-box-archive"></i> {{name}} [Hidden from {{originRoom}}]
+                    {{else}}<i class="fa-solid fa-check"></i> {{name}}{{/if}}
+                  </button>
+                  {{#if canEdit}}
+                    <button type="button" class="hm-btn-mini" data-action="editRoomItem" data-room="{{../roomName}}" data-item-id="{{id}}" data-item-name="{{name}}" title="Rename item">
+                      <i class="fa-solid fa-pen"></i>
+                    </button>
+                    <button type="button" class="hm-btn-mini" data-action="removeRoomItem" data-room="{{../roomName}}" data-item-id="{{id}}" title="Remove item">
+                      <i class="fa-solid fa-xmark"></i>
+                    </button>
+                  {{/if}}
+                </div>
+              {{/each}}
+            </div>
+            <div class="hm-add-item-row">
+              <input type="text" data-role="new-item-input" placeholder="Add custom item..." />
+              <button type="button" class="hm-btn-mini" data-action="addRoomItem" data-room="{{roomName}}">
+                <i class="fa-solid fa-plus"></i> Add
+              </button>
+            </div>
+          </div>
+        {{/each}}
       </div>
     {{/if}}
 
@@ -149,9 +196,12 @@
         {{#each motivesList}}
           <div class="hm-card">
             <div class="hm-card-header">
-              <span>{{name}} ({{role}})</span>
-              {{#if isKiller}}<span class="hm-badge hm-badge-danger">KILLER</span>{{/if}}
-              {{#if isVictim}}<span class="hm-badge hm-badge-warn">VICTIM</span>{{/if}}
+              <span>{{name}}</span>
+              <div>
+                {{#if isKiller}}<span class="hm-badge hm-badge-danger">KILLER</span>{{/if}}
+                {{#if isVictim}}<span class="hm-badge hm-badge-warn">VICTIM</span>{{/if}}
+                {{#unless isActive}}<span class="hm-badge hm-badge-warn">INACTIVE</span>{{/unless}}
+              </div>
             </div>
             <p class="hm-detail-line"><strong>Motive:</strong> {{motive}}</p>
             <p class="hm-muted-text">{{secret}}</p>
@@ -162,7 +212,7 @@
 
     {{#if isKnowledgeTab}}
       <div class="hm-section-toolbar">
-        <h3><i class="fa-solid fa-eye"></i> Per-Turn NPC Travel &amp; Sightlines</h3>
+        <h3><i class="fa-solid fa-eye"></i> Per-Turn NPC Travel, Solo Weapon Rooms &amp; Sightlines</h3>
       </div>
 
       <div class="hm-card-grid">
@@ -175,9 +225,9 @@
               </button>
             </div>
             <p class="hm-detail-line"><strong>Current:</strong> {{currentRoom}}</p>
+            <p class="hm-detail-line"><strong>Solo Weapon Rooms:</strong> {{soloRooms}}</p>
             <p class="hm-detail-line"><strong>Visited:</strong> {{roomsVisited}}</p>
             <p class="hm-detail-line"><strong>Seen:</strong> {{seenTokens}}</p>
-            <p class="hm-detail-line"><strong>Tools:</strong> {{tools}}</p>
           </div>
         {{/each}}
       </div>
@@ -188,7 +238,7 @@
           <div class="hm-log-entry">
             <div class="hm-log-title">
               <span>Round {{round}} &bull; {{actorName}}</span>
-              <span>Room: {{room}}</span>
+              <span>Space: {{room}}</span>
             </div>
             <div class="hm-log-body">
               Sightlines: {{#if visibleTokenNames}}{{visibleTokenNames}}{{else}}None{{/if}}

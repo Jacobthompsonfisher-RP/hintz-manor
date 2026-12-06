@@ -1,11 +1,12 @@
-import { HINTZ_MANOR, NPC_ROSTER, WEAPONS } from './data.js';
+import { HINTZ_MANOR, MANOR_FLOORS, MANOR_SPACES, NPC_ROSTER } from './data.js';
 import { Engine } from './engine.js';
 
 const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
 
 /**
  * DetectiveNotebook gives players a spoiler-free interactive Clue deduction matrix,
- * personal investigator notes, witnessed sightline log, and formal accusation submission.
+ * floor-grouped weapon-eligible room cross-offs, personal notes, witnessed encounters,
+ * and 4-part formal accusation submission (Suspect, Weapon, Origin Room, Murder Room).
  */
 export class DetectiveNotebook extends HandlebarsApplicationMixin(ApplicationV2) {
   static DEFAULT_OPTIONS = {
@@ -17,8 +18,8 @@ export class DetectiveNotebook extends HandlebarsApplicationMixin(ApplicationV2)
       resizable: true
     },
     position: {
-      width: 760,
-      height: 680
+      width: 780,
+      height: 700
     },
     actions: {
       toggleElimination: DetectiveNotebook._onToggleElimination,
@@ -36,8 +37,25 @@ export class DetectiveNotebook extends HandlebarsApplicationMixin(ApplicationV2)
   async _prepareContext() {
     const notebook = Engine.getPlayerNotebook();
     const publicState = Engine.getPublicState();
-    const rooms = publicState.rooms?.length ? publicState.rooms : Engine.getAllRooms();
-    const suspects = NPC_ROSTER.map(c => c.name);
+
+    const suspects = publicState.activeSuspectNames?.length
+      ? publicState.activeSuspectNames
+      : NPC_ROSTER.filter(c => c.id !== 'lord-hintz').map(c => c.name);
+
+    const weapons = publicState.availableWeaponNames?.length
+      ? publicState.availableWeaponNames
+      : Engine.collectDistinctWeaponNames(Engine.buildDefaultRoomItems());
+
+    const eligibleSpaces = MANOR_SPACES.filter(s => s.weaponEligible);
+    const roomFloorGroups = MANOR_FLOORS.map(floor => ({
+      floorName: floor.name,
+      rooms: eligibleSpaces
+        .filter(s => s.floorKey === floor.key)
+        .map(s => ({
+          name: s.name,
+          isEliminated: notebook.eliminatedRooms?.includes(s.name)
+        }))
+    })).filter(g => g.rooms.length > 0);
 
     return {
       notebook,
@@ -46,19 +64,20 @@ export class DetectiveNotebook extends HandlebarsApplicationMixin(ApplicationV2)
         name,
         isEliminated: notebook.eliminatedSuspects?.includes(name)
       })),
-      weaponItems: WEAPONS.map(name => ({
+      weaponItems: weapons.map(name => ({
         name,
         isEliminated: notebook.eliminatedWeapons?.includes(name)
       })),
-      roomItems: rooms.map(name => ({
-        name,
-        isEliminated: notebook.eliminatedRooms?.includes(name)
+      roomFloorGroups,
+      allEligibleRooms: eligibleSpaces.map(s => ({
+        name: s.name,
+        isDefaultMurderRoom: publicState.crimeSceneRoom === s.name
       })),
       witnessLogs: (publicState.playerWitnessLogs || []).slice(-25).reverse(),
-      isSetup: publicState.status === HINTZ_MANOR.STATUS.SETUP,
-      isInProgress: publicState.status === HINTZ_MANOR.STATUS.IN_PROGRESS,
-      isCrimeCommitted: publicState.status === HINTZ_MANOR.STATUS.CRIME_COMMITTED,
-      isSolved: publicState.status === HINTZ_MANOR.STATUS.SOLVED
+      isSetup: publicState.status === HINTZ_MANOR.PUBLIC_STATUS.SETUP,
+      isInProgress: publicState.status === HINTZ_MANOR.PUBLIC_STATUS.IN_PROGRESS,
+      isCrimeCommitted: publicState.status === HINTZ_MANOR.PUBLIC_STATUS.CRIME_COMMITTED,
+      isSolved: publicState.status === HINTZ_MANOR.PUBLIC_STATUS.SOLVED
     };
   }
 
@@ -111,9 +130,10 @@ export class DetectiveNotebook extends HandlebarsApplicationMixin(ApplicationV2)
     const root = this.element;
     const suspect = root.querySelector('[name="accusedSuspect"]')?.value;
     const weapon = root.querySelector('[name="accusedWeapon"]')?.value;
-    const room = root.querySelector('[name="accusedRoom"]')?.value;
+    const originRoom = root.querySelector('[name="accusedOriginRoom"]')?.value;
+    const murderRoom = root.querySelector('[name="accusedMurderRoom"]')?.value;
 
-    if (!suspect || !weapon || !room) return;
-    await Engine.submitAccusation({ suspect, weapon, room });
+    if (!suspect || !weapon || !originRoom || !murderRoom) return;
+    await Engine.submitAccusation({ suspect, weapon, originRoom, murderRoom });
   }
 }

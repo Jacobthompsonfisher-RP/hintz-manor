@@ -211,6 +211,67 @@
   color: #ffb3b3;
 }
 
+/* Active Cast Checkboxes */
+.hm-cast-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 0.4rem;
+}
+
+.hm-cast-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  background: rgba(18, 14, 24, 0.7);
+  padding: 0.3rem 0.5rem;
+  border-radius: 4px;
+  border: 1px solid rgba(197, 160, 89, 0.25);
+  cursor: pointer;
+}
+
+/* Room Weapons & Scavenger Hunt */
+.hm-weapon-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.hm-weapon-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.hm-weapon-row .hm-status-btn {
+  flex: 1;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.hm-add-item-row {
+  display: flex;
+  gap: 0.3rem;
+  margin-top: 0.5rem;
+}
+
+.hm-add-item-row input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(15, 12, 20, 0.85);
+  border: 1px solid rgba(197, 160, 89, 0.4);
+  color: var(--hm-text-light);
+  padding: 0.25rem 0.4rem;
+  border-radius: 4px;
+  font-size: 0.8rem;
+}
+
+.hm-filter-active {
+  background: var(--hm-gold-light) !important;
+  color: #121016 !important;
+  font-weight: bold;
+}
+
 /* Badges & Relationship Pills */
 .hm-badge {
   display: inline-block;
@@ -252,7 +313,7 @@
   flex-wrap: wrap;
 }
 
-/* Deduction Matrix Table */
+/* Deduction Matrix Table & Floor Groups */
 .hm-matrix-table {
   width: 100%;
   border-collapse: collapse;
@@ -271,6 +332,19 @@
   padding: 0.5rem;
   border: 1px solid rgba(197, 160, 89, 0.25);
   background: rgba(20, 16, 26, 0.45);
+}
+
+.hm-floor-group {
+  margin-bottom: 0.45rem;
+}
+
+.hm-floor-label {
+  display: block;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--hm-gold-light);
+  margin-bottom: 0.2rem;
 }
 
 .hm-chip-wrap {
@@ -304,6 +378,27 @@
   color: #ff9999;
   text-decoration: line-through;
   opacity: 0.65;
+}
+
+.hm-status-btn.looted {
+  background: rgba(40, 75, 110, 0.45);
+  border-color: #66a3d2;
+  color: #b5dcf7;
+  text-decoration: line-through;
+}
+
+.hm-status-btn.murder-origin {
+  background: rgba(139, 30, 36, 0.65);
+  border-color: #ff6666;
+  color: #ffd0d0;
+  font-weight: bold;
+}
+
+.hm-status-btn.hidden-weapon {
+  background: rgba(130, 85, 20, 0.6);
+  border-color: #ffd266;
+  color: #ffe8a3;
+  font-weight: bold;
 }
 
 /* Logs */
