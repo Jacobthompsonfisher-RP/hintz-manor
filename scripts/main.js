@@ -1,6 +1,7 @@
 import { HINTZ_MANOR } from './data.js';
 import { Engine } from './engine.js';
 import { GMMysteryPanel } from './gm-panel.js';
+import { Importer } from './importer.js';
 import { DetectiveNotebook } from './notebook.js';
 
 /**
@@ -213,5 +214,22 @@ Hooks.on('updateSetting', (setting) => {
 Hooks.on('updateJournalEntry', (journal) => {
   if (journal.getFlag(HINTZ_MANOR.ID, 'isCaseFile') === true) {
     AppManager.refreshOpen();
+  }
+});
+
+// Auto-seed native Shared Fog Exploration mask when a client views a Hintz Manor scene with unseeded fog
+Hooks.on('canvasReady', async (readyCanvas) => {
+  const scene = readyCanvas?.scene;
+  if (!scene || !game.user) return;
+  const isManor = scene.getFlag(HINTZ_MANOR.ID, 'isManorScene') === true || scene.name === HINTZ_MANOR.TITLE;
+  if (!isManor) return;
+  const fogEnabled = scene.fog?.exploration ?? scene.fogExploration;
+  if (!fogEnabled) return;
+  if (readyCanvas.fog?.exploration?.explored) return;
+
+  try {
+    await Importer.seedFogExploration(scene, [game.user]);
+  } catch (err) {
+    console.warn(`${HINTZ_MANOR.TITLE} | Auto-seed fog exploration warning:`, err);
   }
 });

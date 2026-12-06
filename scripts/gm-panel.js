@@ -41,6 +41,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       importManorScene: GMMysteryPanel._onImportManorScene,
       importActors: GMMysteryPanel._onImportActors,
       spawnTokens: GMMysteryPanel._onSpawnTokens,
+      preExploreFog: GMMysteryPanel._onPreExploreFog,
       announceBody: GMMysteryPanel._onAnnounceBody,
       resetMystery: GMMysteryPanel._onResetMystery,
       toggleItemLooted: GMMysteryPanel._onToggleItemLooted,
@@ -273,6 +274,18 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
     }
     const gmState = await Engine.getGMState();
     await Importer.spawnNPCTokens(canvas.scene, gmState.activeNpcIds);
+    this.render();
+  }
+
+  static async _onPreExploreFog(event) {
+    event.preventDefault();
+    const targetScene = canvas?.scene || game.scenes?.find(s => s.name === HINTZ_MANOR.TITLE);
+    if (!targetScene) {
+      ui.notifications.warn(`${HINTZ_MANOR.TITLE}: Open or import a scene before pre-exploring fog.`);
+      return;
+    }
+    await Importer.preExploreSceneFog(targetScene, { pulseLights: true });
+    ui.notifications.info(`${HINTZ_MANOR.TITLE}: Pre-explored shared fog across "${targetScene.name}".`);
     this.render();
   }
 

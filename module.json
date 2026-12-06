@@ -2,7 +2,7 @@
   "id": "hintz-manor",
   "title": "Hintz Manor - Clue-Style Mystery & Evidence Engine",
   "description": "Transforms tactical map movement and turns into a Clue-style murder mystery engine with a unified 4-level Foundry V14 Manor Scene, 13 NPC roster, Motive & Knowledge grids, cascading NPC movement, sightline tracking, and interactive evidence deduction.",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "compatibility": {
     "minimum": "14",
     "verified": "14.363"

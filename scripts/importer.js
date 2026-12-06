@@ -156,20 +156,199 @@ export class Importer {
   }
 
   /**
-   * Builds schema-safe fog & environment fields for Scene and Level documents.
-   * Disables fog exploration and colors both explored & unexplored shades to subtle gray (#a8a8a8).
+   * Builds a compact solid-white (#ffffff) PNG data URL used to mark a FogExploration
+   * texture as 100% pre-explored while keeping Foundry's native VisibilityFilter shading.
+   * @param {number} [width=64]
+   * @param {number} [height=64]
+   * @returns {string}
    */
-  static #buildFogPayload(fields, imageSrc) {
-    if (!fields) return {};
-    const payload = {};
-    if ('exploration' in fields) payload.exploration = false;
-    if ('colors' in fields) {
-      payload.colors = { explored: '#a8a8a8', unexplored: '#a8a8a8' };
+  static createWhiteFogMaskDataUrl(width = 64, height = 64) {
+    const canvasEl = document.createElement('canvas');
+    canvasEl.width = width;
+    canvasEl.height = height;
+    const ctx = canvasEl.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
     }
-    if ('src' in fields) payload.src = imageSrc;
-    else if ('overlay' in fields) payload.overlay = imageSrc;
-    else if ('texture' in fields) payload.texture = imageSrc;
-    return payload;
+    return canvasEl.toDataURL('image/png');
+  }
+
+  /**
+   * Writes a pre-explored white FogExploration mask for the specified users (all world users
+   * by default) across all scene levels and reloads canvas.fog when active.
+   * @param {Scene} [scene=canvas?.scene]
+   * @param {User[]|null} [targetUsers=null]
+   * @returns {Promise<number>}
+   */
+  static async seedFogExploration(scene = canvas?.scene, targetUsers = null) {
+    if (!scene) return 0;
+
+    const FogCls = getDocumentClass('FogExploration');
+    if (!FogCls) return 0;
+
+    const fogSchemaFields = FogCls.schema?.fields || {};
+    const hasPerLevelField = 'level' in fogSchemaFields;
+    const users = Array.isArray(targetUsers) && targetUsers.length > 0
+      ? targetUsers.filter(Boolean)
+      : Array.from(game.users || []);
+    if (users.length === 0) return 0;
+
+    const maskDataUrl = this.createWhiteFogMaskDataUrl(64, 64);
+    const levelDocs = Array.from(scene.levels || []);
+    const levelIds = levelDocs.map(l => l.id);
+    const timestamp = Date.now();
+    let seededCount = 0;
+
+    const upsertFogDoc = async (user, levelId = null) => {
+      const query = { scene, user };
+      if (levelId) query.level = levelId;
+
+      let existing = null;
+      try {
+        existing = await FogCls.get(query);
+      } catch {
+        existing = null;
+      }
+      if (existing && levelId && existing.level && existing.level !== levelId) {
+        existing = null;
+      }
+
+      const payload = { timestamp };
+      if ('explored' in fogSchemaFields || !('levels' in fogSchemaFields)) {
+        payload.explored = maskDataUrl;
+      }
+      if ('levels' in fogSchemaFields && !levelId && levelIds.length > 0) {
+        const levelsMask = {};
+        for (const id of levelIds) levelsMask[id] = maskDataUrl;
+        payload.levels = levelsMask;
+      }
+      if (levelId && hasPerLevelField) {
+        payload.level = levelId;
+      }
+
+      if (existing) {
+        await existing.update(payload, { diff: false });
+      } else {
+        await FogCls.create({
+          scene: scene.id,
+          user: user.id,
+          ...payload
+        });
+      }
+      seededCount += 1;
+    };
+
+    for (const user of users) {
+      if (hasPerLevelField && levelIds.length > 0) {
+        for (const levelId of levelIds) {
+          try {
+            await upsertFogDoc(user, levelId);
+          } catch (err) {
+            console.warn(`${HINTZ_MANOR.TITLE} | Could not seed fog for user "${user.name}" level "${levelId}":`, err);
+          }
+        }
+      } else {
+        try {
+          await upsertFogDoc(user, null);
+        } catch (err) {
+          console.warn(`${HINTZ_MANOR.TITLE} | Could not seed fog for user "${user.name}":`, err);
+        }
+      }
+    }
+
+    if (canvas?.ready && canvas.scene?.id === scene.id && canvas.fog) {
+      try {
+        await canvas.fog.load();
+      } catch (err) {
+        console.warn(`${HINTZ_MANOR.TITLE} | canvas.fog.load() warning:`, err);
+      }
+    }
+
+    return seededCount;
+  }
+
+  /**
+   * Ensures a Hintz Manor scene has Shared Fog enabled, seeds native FogExploration masks
+   * for all users, and optionally runs a temporary wall-ignoring AmbientLight vision pulse.
+   * @param {Scene} [scene=canvas?.scene]
+   * @param {Object} [options]
+   * @param {boolean} [options.pulseLights=true]
+   * @returns {Promise<boolean>}
+   */
+  static async preExploreSceneFog(scene = canvas?.scene, { pulseLights = true } = {}) {
+    if (!game.user?.isGM || !scene) return false;
+
+    const sceneFields = foundry.documents?.BaseScene?.schema?.fields || {};
+    const scenePatch = {};
+    if ('fogExploration' in sceneFields) scenePatch.fogExploration = true;
+    if (sceneFields.fog?.fields) {
+      const fogFields = sceneFields.fog.fields;
+      const sharedMode = CONST?.FOG_EXPLORATION_MODES?.SHARED ?? 2;
+      const fogPatch = {};
+      if ('exploration' in fogFields) fogPatch.exploration = true;
+      if ('mode' in fogFields) fogPatch.mode = sharedMode;
+      else if ('explorationMode' in fogFields) fogPatch.explorationMode = sharedMode;
+      if (Object.keys(fogPatch).length > 0) scenePatch.fog = fogPatch;
+    }
+    if (Object.keys(scenePatch).length > 0) {
+      await scene.update(scenePatch);
+    }
+
+    await this.seedFogExploration(scene);
+
+    if (pulseLights && canvas?.ready && canvas.scene?.id === scene.id) {
+      const lightFields = foundry.documents?.BaseAmbientLight?.schema?.fields || {};
+      const dims = scene.dimensions || {};
+      const cx = (dims.sceneX ?? 0) + (dims.sceneWidth ?? scene.width ?? 6000) / 2;
+      const cy = (dims.sceneY ?? 0) + (dims.sceneHeight ?? scene.height ?? 4800) / 2;
+      const maxSpan = Math.max(dims.width || 6600, dims.height || 5400);
+      const gridSize = scene.grid?.size || 100;
+      const gridDist = scene.grid?.distance || 5;
+      const maxR = Math.ceil((maxSpan / gridSize) * gridDist);
+
+      const levelDocs = Array.from(scene.levels || []);
+      const targets = levelDocs.length > 0 ? levelDocs : [null];
+      const tempLightData = targets.map((lvl) => {
+        const lightDoc = {
+          x: cx,
+          y: cy,
+          config: {
+            dim: maxR,
+            bright: maxR,
+            alpha: 0
+          }
+        };
+        if ('walls' in lightFields) lightDoc.walls = false;
+        if ('vision' in lightFields) lightDoc.vision = true;
+        if ('elevation' in lightFields) lightDoc.elevation = lvl?.elevation?.bottom ?? 0;
+        if ('level' in lightFields && lvl) lightDoc.level = lvl.id;
+        return lightDoc;
+      });
+
+      let createdIds = [];
+      try {
+        const createdLights = await scene.createEmbeddedDocuments('AmbientLight', tempLightData);
+        createdIds = createdLights.map(l => l.id);
+        await new Promise(resolve => setTimeout(resolve, 250));
+        if (canvas.fog?.commit) canvas.fog.commit();
+        if (canvas.fog?.save) await canvas.fog.save();
+      } catch (pulseErr) {
+        console.warn(`${HINTZ_MANOR.TITLE} | Temporary vision-pulse light warning:`, pulseErr);
+      } finally {
+        if (createdIds.length > 0) {
+          try {
+            await scene.deleteEmbeddedDocuments('AmbientLight', createdIds);
+          } catch (cleanupErr) {
+            console.warn(`${HINTZ_MANOR.TITLE} | Failed cleaning up temporary pulse lights:`, cleanupErr);
+          }
+        }
+      }
+
+      await this.seedFogExploration(scene);
+    }
+
+    return true;
   }
 
   /**
@@ -218,10 +397,6 @@ export class Importer {
         levelPayload.textures = { background: { src: floor.img } };
       }
 
-      if (levelFields.fog?.fields) {
-        levelPayload.fog = this.#buildFogPayload(levelFields.fog.fields, floor.img);
-      }
-
       return levelPayload;
     });
 
@@ -237,7 +412,12 @@ export class Importer {
         alpha: 0.2
       },
       tokenVision: true,
-      fogExploration: false
+      fogExploration: true,
+      flags: {
+        [HINTZ_MANOR.ID]: {
+          isManorScene: true
+        }
+      }
     };
 
     if ('levels' in sceneFields) {
@@ -256,7 +436,13 @@ export class Importer {
       sceneData.globalLight = true;
     }
     if (sceneFields.fog?.fields) {
-      sceneData.fog = this.#buildFogPayload(sceneFields.fog.fields, 'modules/hintz-manor/assets/maps/Hintz1f.webp');
+      const fogFields = sceneFields.fog.fields;
+      const sharedMode = CONST?.FOG_EXPLORATION_MODES?.SHARED ?? 2;
+      const fogData = {};
+      if ('exploration' in fogFields) fogData.exploration = true;
+      if ('mode' in fogFields) fogData.mode = sharedMode;
+      else if ('explorationMode' in fogFields) fogData.explorationMode = sharedMode;
+      if (Object.keys(fogData).length > 0) sceneData.fog = fogData;
     }
 
     const scene = await Scene.create(sceneData);
@@ -367,19 +553,27 @@ export class Importer {
       if ('elevation' in regionFields && floorSpec) {
         regionData.elevation = { bottom: floorSpec.bottom, top: floorSpec.top };
       }
+      if ('visibility' in regionFields) {
+        regionData.visibility = CONST?.REGION_VISIBILITY?.LAYER ?? 0;
+      }
       regionDocs.push(regionData);
     }
 
-    // 3. Add DefineSurface Floor Occlusion Regions on 2F & Roof (so upper solid floors block/occlude 1F properly)
+    // 3. Add DefineSurface Floor Regions on 2F & Roof (block floor sight/movement without blocking Global Illumination or adding white occlusion overlay)
     const defineSurfaceFields = CONFIG?.RegionBehavior?.dataModels?.defineSurface?.schema?.fields || null;
     if (defineSurfaceFields) {
+      const BooleanField = foundry.data?.fields?.BooleanField;
       const surfaceSystem = {};
+      const setBoolIfMatch = (key, value) => {
+        if (!(key in defineSurfaceFields)) return;
+        const field = defineSurfaceFields[key];
+        if (!BooleanField || field instanceof BooleanField) surfaceSystem[key] = value;
+      };
       if ('placement' in defineSurfaceFields) surfaceSystem.placement = 'bottom';
-      if ('sight' in defineSurfaceFields) surfaceSystem.sight = true;
-      if ('light' in defineSurfaceFields) surfaceSystem.light = true;
-      if ('move' in defineSurfaceFields) surfaceSystem.move = true;
-      if ('sound' in defineSurfaceFields) surfaceSystem.sound = false;
-      if ('occlusion' in defineSurfaceFields) surfaceSystem.occlusion = true;
+      setBoolIfMatch('sight', true);
+      setBoolIfMatch('light', false);
+      setBoolIfMatch('move', true);
+      setBoolIfMatch('sound', false);
 
       for (const floorKey of ['Hintz2fa', 'HintzRoof']) {
         const levelDoc = floorLevelMap.get(floorKey);
@@ -410,6 +604,9 @@ export class Importer {
         if ('elevation' in regionFields) {
           surfRegion.elevation = { bottom: floorSpec.bottom, top: floorSpec.top };
         }
+        if ('visibility' in regionFields) {
+          surfRegion.visibility = CONST?.REGION_VISIBILITY?.LAYER ?? 0;
+        }
         regionDocs.push(surfRegion);
       }
     }
@@ -426,6 +623,7 @@ export class Importer {
     }
 
     await scene.view();
+    await this.preExploreSceneFog(scene, { pulseLights: true });
     ui.notifications.info(
       `${HINTZ_MANOR.TITLE}: Imported 4-level Manor Scene (${allWalls.length} walls/windows/doors, padding offset +${ox},+${oy}).`
     );
