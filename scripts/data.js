@@ -554,7 +554,7 @@ export const MANOR_SPACES = [
     elevation: 20,
     color: '#3f7349',
     weaponEligible: true,
-    shapes: [{ x: 2000, y: 2500, width: 500, height: 600 }],
+    shapes: [{ x: 1900, y: 2400, width: 500, height: 600 }],
     defaultItems: ['Belladonna Nightshade', 'Pruning Hook']
   },
   {
@@ -563,7 +563,7 @@ export const MANOR_SPACES = [
     elevation: 20,
     color: '#826b5c',
     weaponEligible: true,
-    shapes: [{ x: 1100, y: 3300, width: 1200, height: 500 }],
+    shapes: [{ x: 1100, y: 3200, width: 1200, height: 500 }],
     defaultItems: ['Carving Knife', 'Porcelain Teapot']
   },
   {
@@ -575,12 +575,14 @@ export const MANOR_SPACES = [
     shapes: [
       { x: 900, y: 1700, width: 1100, height: 200 },
       { x: 900, y: 1900, width: 200, height: 2000 },
-      { x: 1400, y: 1900, width: 600, height: 1400 },
-      { x: 2000, y: 2200, width: 500, height: 300 },
-      { x: 2300, y: 3100, width: 200, height: 800 },
-      { x: 1100, y: 3800, width: 1200, height: 100 },
-      { x: 1100, y: 2500, width: 300, height: 800 },
-      { x: 2000, y: 3100, width: 300, height: 200 }
+      { x: 1400, y: 1900, width: 500, height: 1300 },
+      { x: 1900, y: 1900, width: 100, height: 500 },
+      { x: 2000, y: 2200, width: 500, height: 200 },
+      { x: 2400, y: 2400, width: 100, height: 600 },
+      { x: 1100, y: 2500, width: 300, height: 700 },
+      { x: 1900, y: 3000, width: 600, height: 200 },
+      { x: 2300, y: 3200, width: 200, height: 500 },
+      { x: 1100, y: 3700, width: 1400, height: 200 }
     ],
     defaultItems: []
   }

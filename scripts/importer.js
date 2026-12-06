@@ -324,6 +324,95 @@ export class Importer {
       }
     }
 
+    // 4. Auto-migrate legacy v2.1.0..v2.1.2 misaligned Roof Greenhouse / Tearoom regions & walls
+    const { ox, oy } = this.getSceneOriginOffset(scene);
+    const currentRegions = Array.from(scene.regions || []);
+    const greenhouseRegion = currentRegions.find(r => r.name === 'Greenhouse');
+    const ghShape = greenhouseRegion?.shapes?.find?.(s => s.type === 'rectangle') || greenhouseRegion?.shapes?.[0];
+    if (ghShape && ghShape.x === 2000 + ox) {
+      const targetNames = ['Greenhouse', 'Tearoom', 'Roof Terrace'];
+      const shapeUpdates = [];
+      for (const name of targetNames) {
+        const region = currentRegions.find(r => r.name === name);
+        const space = MANOR_SPACES.find(s => s.name === name);
+        if (region && space) {
+          shapeUpdates.push({
+            _id: region.id,
+            shapes: space.shapes.map(s => ({
+              type: 'rectangle',
+              x: s.x + ox,
+              y: s.y + oy,
+              width: s.width,
+              height: s.height
+            }))
+          });
+        }
+      }
+      if (shapeUpdates.length > 0) {
+        await scene.updateEmbeddedDocuments('Region', shapeUpdates);
+        changed = true;
+      }
+    }
+
+    const levelRoof = Array.from(scene.levels || []).find(
+      l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'HintzRoof' || l.name === 'Roof'
+    );
+    if (levelRoof) {
+      const isRoofWall = (w) =>
+        w.level === levelRoof.id ||
+        w.levels?.has?.(levelRoof.id) ||
+        (Array.isArray(w.levels) && w.levels.includes(levelRoof.id)) ||
+        (w.elevation?.bottom === 20 && w.elevation?.top === 30);
+
+      const roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
+      const hasLegacyTearoomSouth = roofWalls.some(w => w.c?.[1] === 3800 + oy || w.c?.[3] === 3800 + oy);
+      if (hasLegacyTearoomSouth) {
+        const legacyWallIds = roofWalls
+          .filter(
+            w =>
+              (w.door === 0 && w.move === 20 && w.sight === 0 && w.sound === 20) ||
+              (w.door === 1 && w.c?.[1] >= 2500 + oy && w.c?.[0] >= 1600 + ox)
+          )
+          .map(w => w.id);
+
+        if (legacyWallIds.length > 0) {
+          await scene.deleteEmbeddedDocuments('Wall', legacyWallIds);
+          changed = true;
+        }
+
+        const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
+        const scopeFields = {};
+        if ('levels' in wallFields) scopeFields.levels = [levelRoof.id];
+        else if ('level' in wallFields) scopeFields.level = levelRoof.id;
+        if ('elevation' in wallFields) scopeFields.elevation = { bottom: 20, top: 30 };
+
+        const windowPreset = WALL_PRESETS.window;
+        const alignedRoofCoords = [
+          [2000, 2400, 2400, 2400],
+          [2400, 2400, 2400, 3000],
+          [2400, 3000, 2000, 3000],
+          [1900, 2400, 1900, 3000],
+          [1100, 3200, 1600, 3200],
+          [1800, 3200, 2300, 3200],
+          [2300, 3200, 2300, 3700],
+          [2300, 3700, 1100, 3700],
+          [1100, 3700, 1100, 3200]
+        ];
+        const replacementWalls = alignedRoofCoords.map(([x1, y1, x2, y2]) => ({
+          c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
+          door: windowPreset.door,
+          ds: windowPreset.ds,
+          move: windowPreset.move,
+          sight: windowPreset.sight,
+          light: windowPreset.light,
+          sound: windowPreset.sound,
+          ...scopeFields
+        }));
+        await scene.createEmbeddedDocuments('Wall', replacementWalls);
+        changed = true;
+      }
+    }
+
     if (changed && canvas?.ready && canvas.scene?.id === scene.id) {
       try {
         canvas.perception?.update({
