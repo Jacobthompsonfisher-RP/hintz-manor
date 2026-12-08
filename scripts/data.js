@@ -354,6 +354,13 @@ export const MANOR_SPACES = [
       { x: 800, y: 4000, width: 1800, height: 800 },
       { x: 2600, y: 1600, width: 3400, height: 3200 }
     ],
+    npcZones: [
+      { x: 2700, y: 2800, width: 400, height: 400 },
+      { x: 3100, y: 2600, width: 1000, height: 200 },
+      { x: 3400, y: 1700, width: 1200, height: 200 },
+      { x: 4100, y: 1900, width: 600, height: 700 },
+      { x: 4500, y: 1500, width: 500, height: 200 }
+    ],
     defaultItems: ['Hedge Shears', 'Iron Spade']
   },
   {
@@ -665,10 +672,10 @@ export const ROLE_ROOM_PREFERENCES = {
     preferred: [
       'Game Parlor', 'Den', 'Dining Room', 'Ballroom',
       'Library 1F', 'Library 2F', 'Gallery', 'Art Room',
-      'Garden', 'Tearoom', 'Greenhouse', 'Observatory'
+      'Tearoom', 'Greenhouse', 'Observatory'
     ],
     secondary: [
-      'Office', 'Master Bedroom', 'Wine Cellar', 'Laboratory', 'Hedonism Room', 'Coat Check',
+      'Office', 'Master Bedroom', 'Wine Cellar', 'Laboratory', 'Hedonism Room', 'Coat Check', 'Garden',
       'Guest Room 1', 'Guest Room 2', 'Guest Room 3', 'Guest Room 4', 'Guest Room 5', 'Guest Room 6'
     ],
     avoided: [
@@ -681,11 +688,11 @@ export const ROLE_ROOM_PREFERENCES = {
     preferred: [
       'Kitchen', 'Pantry', 'Laundry', 'Dining Room', 'Coat Check',
       'Staff Kitchen/Dining', 'Wine Cellar', 'Central Hall 1F', 'Landing',
-      'Garden', 'Greenhouse', 'Storage Shed'
+      'Greenhouse', 'Storage Shed'
     ],
     secondary: [
       'Ballroom', 'Game Parlor', 'Den', 'Library 1F', 'Library 2F', 'Tearoom',
-      'Gallery', 'Office', 'Master Bedroom', 'Laboratory', 'Hedonism Room', 'Observatory'
+      'Gallery', 'Office', 'Master Bedroom', 'Laboratory', 'Hedonism Room', 'Observatory', 'Garden'
     ],
     avoided: [
       'Master Closet', 'Master Bath'
@@ -705,18 +712,18 @@ export const ROOM_GRAPH = {
   // 1F
   'Central Hall 1F': [
     'Game Parlor', 'Den', 'Library 1F', 'Bathroom (1F West)', 'Bathroom (1F East)',
-    'Dining Room', 'Kitchen', 'Ballroom', 'Coat Check', 'Garden', 'Landing'
+    'Dining Room', 'Kitchen', 'Ballroom', 'Coat Check', 'Landing'
   ],
   'Game Parlor': ['Central Hall 1F'],
-  'Den': ['Central Hall 1F', 'Garden'],
+  'Den': ['Central Hall 1F'],
   'Library 1F': ['Central Hall 1F', 'Library 2F'],
   'Bathroom (1F West)': ['Central Hall 1F'],
   'Bathroom (1F East)': ['Central Hall 1F'],
   'Dining Room': ['Central Hall 1F', 'Kitchen'],
-  'Kitchen': ['Central Hall 1F', 'Dining Room', 'Basement Hall', 'Landing', 'Garden'],
+  'Kitchen': ['Central Hall 1F', 'Dining Room', 'Basement Hall', 'Landing'],
   'Ballroom': ['Central Hall 1F', 'Garden'],
   'Coat Check': ['Central Hall 1F'],
-  'Garden': ['Basement Hall', 'Den', 'Kitchen', 'Ballroom', 'Central Hall 1F', 'Staff Hallway', 'Staff Kitchen/Dining'],
+  'Garden': ['Ballroom', 'Staff Hallway', 'Staff Kitchen/Dining', 'Basement Hall'],
   'Staff Hallway': [
     'Garden', 'Staff Bedroom 1', 'Staff Bedroom 2', 'Staff Bedroom 3', 'Staff Bedroom 4',
     'Staff Bedroom 5', 'Staff Bedroom 6', 'Staff Bedroom 7', 'Staff Kitchen/Dining'
@@ -761,6 +768,59 @@ export const ROOM_GRAPH = {
   'Observatory': ['Roof Terrace', 'Library 2F'],
   'Greenhouse': ['Roof Terrace'],
   'Tearoom': ['Roof Terrace']
+};
+
+export const TRANSIT_PASS_GRAPH = {
+  'Basement Hall': {
+    'Hedonism Room': ['Laboratory', 'Wine Cellar'],
+    'Laboratory': ['Hedonism Room', 'Laundry'],
+    'Wine Cellar': ['Hedonism Room', 'Laundry', 'Pantry'],
+    'Laundry': ['Laboratory', 'Wine Cellar', 'Pantry'],
+    'Pantry': ['Wine Cellar', 'Laundry']
+  },
+  'Central Hall 1F': {
+    'Game Parlor': ['Den', 'Bathroom (1F West)', 'Dining Room'],
+    'Den': ['Game Parlor', 'Library 1F', 'Bathroom (1F West)', 'Bathroom (1F East)', 'Dining Room', 'Ballroom'],
+    'Library 1F': ['Den', 'Bathroom (1F East)', 'Ballroom'],
+    'Bathroom (1F West)': ['Game Parlor', 'Den', 'Dining Room'],
+    'Bathroom (1F East)': ['Den', 'Library 1F', 'Ballroom'],
+    'Dining Room': ['Game Parlor', 'Den', 'Bathroom (1F West)', 'Ballroom'],
+    'Ballroom': ['Den', 'Library 1F', 'Bathroom (1F East)', 'Dining Room', 'Kitchen', 'Coat Check'],
+    'Kitchen': ['Ballroom', 'Coat Check'],
+    'Coat Check': ['Ballroom', 'Kitchen']
+  },
+  'Staff Hallway': {
+    'Staff Bedroom 1': ['Staff Bedroom 2', 'Staff Bedroom 5', 'Staff Bedroom 6'],
+    'Staff Bedroom 2': ['Staff Bedroom 1', 'Staff Bedroom 3', 'Staff Bedroom 5', 'Staff Bedroom 6', 'Staff Bedroom 7'],
+    'Staff Bedroom 3': ['Staff Bedroom 2', 'Staff Bedroom 4', 'Staff Bedroom 6', 'Staff Bedroom 7', 'Staff Kitchen/Dining'],
+    'Staff Bedroom 4': ['Staff Bedroom 3', 'Staff Bedroom 7', 'Staff Kitchen/Dining'],
+    'Staff Bedroom 5': ['Staff Bedroom 1', 'Staff Bedroom 2', 'Staff Bedroom 6'],
+    'Staff Bedroom 6': ['Staff Bedroom 1', 'Staff Bedroom 2', 'Staff Bedroom 3', 'Staff Bedroom 5', 'Staff Bedroom 7'],
+    'Staff Bedroom 7': ['Staff Bedroom 2', 'Staff Bedroom 3', 'Staff Bedroom 4', 'Staff Bedroom 6', 'Staff Kitchen/Dining'],
+    'Staff Kitchen/Dining': ['Staff Bedroom 3', 'Staff Bedroom 4', 'Staff Bedroom 7']
+  },
+  'Landing': {
+    'Master Bedroom': ['Office', 'Bathroom (2F NW)', 'Guest Room 1'],
+    'Office': ['Master Bedroom', 'Library 2F', 'Bathroom (2F NW)', 'Bathroom (2F NE)', 'Guest Room 1', 'Guest Room 4'],
+    'Library 2F': ['Office', 'Bathroom (2F NE)', 'Guest Room 4'],
+    'Bathroom (2F NW)': ['Master Bedroom', 'Office', 'Guest Room 1', 'Guest Room 2'],
+    'Bathroom (2F NE)': ['Office', 'Library 2F', 'Guest Room 4', 'Guest Room 5'],
+    'Bathroom (2F SE)': ['Guest Room 5', 'Guest Room 6', 'Gallery'],
+    'Guest Room 1': ['Master Bedroom', 'Office', 'Bathroom (2F NW)', 'Guest Room 2', 'Guest Room 3'],
+    'Guest Room 2': ['Bathroom (2F NW)', 'Guest Room 1', 'Guest Room 3', 'Art Room'],
+    'Guest Room 3': ['Guest Room 1', 'Guest Room 2', 'Art Room', 'Gallery'],
+    'Guest Room 4': ['Office', 'Library 2F', 'Bathroom (2F NE)', 'Guest Room 5', 'Guest Room 6'],
+    'Guest Room 5': ['Bathroom (2F NE)', 'Guest Room 4', 'Guest Room 6', 'Bathroom (2F SE)'],
+    'Guest Room 6': ['Guest Room 4', 'Guest Room 5', 'Bathroom (2F SE)', 'Gallery'],
+    'Art Room': ['Guest Room 2', 'Guest Room 3', 'Gallery'],
+    'Gallery': ['Guest Room 3', 'Guest Room 6', 'Bathroom (2F SE)', 'Art Room']
+  },
+  'Roof Terrace': {
+    'Storage Shed': ['Observatory', 'Greenhouse', 'Tearoom'],
+    'Observatory': ['Storage Shed', 'Greenhouse'],
+    'Greenhouse': ['Storage Shed', 'Observatory', 'Tearoom'],
+    'Tearoom': ['Storage Shed', 'Greenhouse']
+  }
 };
 
 export const NPC_ROSTER = [
@@ -839,7 +899,8 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Tends the greenhouse poisons, nightshades, and estate grounds. Secretly knows who dug the midnight graves.',
     personality: 'Gruff, solitary, and quiet.',
-    startingRoom: 'Garden'
+    startingRoom: 'Garden',
+    preferredRooms: ['Garden', 'Greenhouse', 'Storage Shed']
   },
   {
     id: 'prof-sterling',

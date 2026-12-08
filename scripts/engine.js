@@ -8,6 +8,7 @@ import {
   PUBLIC_GATHERING_ROOMS,
   ROLE_ROOM_PREFERENCES,
   ROOM_GRAPH,
+  TRANSIT_PASS_GRAPH,
   TRANSIT_SPACES
 } from './data.js';
 import { Importer } from './importer.js';
@@ -1166,6 +1167,27 @@ export class Engine {
   }
 
   /**
+   * Returns rectangle shapes valid for NPC standing placement (curated npcZones if defined, else scene shapes).
+   * @param {string} roomName
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Array<{x:number,y:number,width:number,height:number}>}
+   */
+  static getNpcPlacementShapesOnScene(roomName, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const space = MANOR_SPACES.find(s => s.name === roomName);
+    if (Array.isArray(space?.npcZones) && space.npcZones.length > 0) {
+      const { ox, oy } = Importer.getSceneOriginOffset(activeScene);
+      return space.npcZones.map(s => ({
+        x: s.x + ox,
+        y: s.y + oy,
+        width: s.width,
+        height: s.height
+      }));
+    }
+    return this.getRoomShapesOnScene(roomName, activeScene);
+  }
+
+  /**
    * Estimates Euclidean grid distance from a canvas point/elevation to the nearest edge of targetRoomName,
    * adding +2 squares per 10ft floor level change for stairs.
    * @param {{x:number,y:number}} fromPoint
@@ -1230,8 +1252,8 @@ export class Engine {
   }
 
   /**
-   * Computes valid single-round destinations: all 1-hop neighbors plus 2-hop rooms reached by passing
-   * through one adjacent transit hallway/landing within MAX_TRANSIT_SQUARES (~8.5 grid squares).
+   * Computes valid single-round destinations: all 1-hop ROOM_GRAPH neighbors plus explicit
+   * same-floor 2-hop pass-through routes defined in TRANSIT_PASS_GRAPH.
    * @param {TokenDocument|Token} tokenDoc
    * @param {string} currentRoom
    * @param {Map<string, Set<string>>} adjMap
@@ -1241,14 +1263,6 @@ export class Engine {
   static getReachableMoves(tokenDoc, currentRoom, adjMap = this.buildAdjacencyMap(), scene = canvas?.scene) {
     const doc = tokenDoc?.document || tokenDoc;
     const activeScene = scene || canvas?.scene;
-    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
-    const fromPoint = {
-      x: (doc?.x ?? 0) + ((doc?.width || 1) * gridSize) / 2,
-      y: (doc?.y ?? 0) + ((doc?.height || 1) * gridSize) / 2
-    };
-    const fromElev = doc?.elevation ?? 0;
-    const maxSquares = HINTZ_MANOR.DEFAULTS.MAX_TRANSIT_SQUARES ?? 8.5;
-    const transitSet = new Set(TRANSIT_SPACES);
 
     // Off-region tokens ('Corridor' / 'Unknown') recover cleanly to the nearest space on their floor
     if (!adjMap.has(currentRoom)) {
@@ -1268,15 +1282,13 @@ export class Engine {
     const options = direct.map(room => ({ room, viaHallway: null }));
     const seenRooms = new Set([currentRoom, ...direct]);
 
-    for (const hallway of direct) {
-      if (!transitSet.has(hallway)) continue;
-      for (const hop2 of adjMap.get(hallway) || []) {
-        if (seenRooms.has(hop2) || transitSet.has(hop2)) continue;
-        const dist = this.estimateMoveSquares(fromPoint, fromElev, hop2, activeScene);
-        if (dist <= maxSquares) {
-          seenRooms.add(hop2);
-          options.push({ room: hop2, viaHallway: hallway });
-        }
+    for (const [hallway, passMap] of Object.entries(TRANSIT_PASS_GRAPH)) {
+      if (!adjMap.get(currentRoom)?.has(hallway)) continue;
+      for (const hop2 of passMap[currentRoom] || []) {
+        if (seenRooms.has(hop2)) continue;
+        if (!adjMap.get(hallway)?.has(hop2)) continue;
+        seenRooms.add(hop2);
+        options.push({ room: hop2, viaHallway: hallway });
       }
     }
 
@@ -1290,7 +1302,7 @@ export class Engine {
 
   /**
    * Scores a candidate space based on NPC role (Host / Guest / Staff), transit pass-through preference,
-   * and bathroom/bedroom dampening.
+   * and bathroom/bedroom/outdoor dampening.
    * @param {Object} npc
    * @param {string} roomName
    * @param {string} currentRoom
@@ -1306,13 +1318,17 @@ export class Engine {
 
     if (roomName === currentRoom) {
       if (isTransit) return 0.08;
+      if (roomName === 'Garden' && !npc?.preferredRooms?.includes('Garden')) {
+        return consecutiveRoundsInRoom >= 2 ? 0.04 : 0.1;
+      }
       if (isLowTraffic || isBedroom) return 0.03;
       if (consecutiveRoundsInRoom >= 2) return 0.1;
       return 0.3;
     }
 
     let weight = 0.6;
-    if (prefs.preferred.includes(roomName)) weight = 2.0;
+    if (npc?.preferredRooms?.includes(roomName)) weight = 2.2;
+    else if (prefs.preferred.includes(roomName)) weight = 2.0;
     else if (prefs.secondary.includes(roomName)) weight = 1.0;
     else if (prefs.avoided.includes(roomName)) weight = 0.08;
 
@@ -1599,17 +1615,18 @@ export class Engine {
   }
 
   /**
-   * Finds an unoccupied grid-snapped cell inside roomName, choosing the rectangle closest to the token's
-   * current coordinates so multiple tokens never stack on the same square.
+   * Finds an unoccupied grid-snapped cell inside roomName, anchoring to the entry doorway/portal
+   * (when supplied via moveContext) or closest sub-rectangle edge so multiple tokens never stack.
    * @param {TokenDocument|Token} tokenDoc
    * @param {string} roomName
    * @param {Set<string>} [reservedCells=new Set()]
    * @param {Scene} [scene=canvas?.scene]
+   * @param {{fromRoom?:string,viaHallway?:string|null}} [moveContext={}]
    * @returns {{x:number,y:number,elevation:number,level?:string}|null}
    */
-  static findOpenCellInRoom(tokenDoc, roomName, reservedCells = new Set(), scene = canvas?.scene) {
+  static findOpenCellInRoom(tokenDoc, roomName, reservedCells = new Set(), scene = canvas?.scene, moveContext = {}) {
     const activeScene = scene || canvas?.scene;
-    const shapes = this.getRoomShapesOnScene(roomName, activeScene);
+    const shapes = this.getNpcPlacementShapesOnScene(roomName, activeScene);
     if (shapes.length === 0) return null;
 
     const space = MANOR_SPACES.find(s => s.name === roomName);
@@ -1619,11 +1636,31 @@ export class Engine {
     const curCenterY = (curDoc?.y ?? 0) + ((curDoc?.height || 1) * gridSize) / 2;
     const targetElev = space?.elevation ?? curDoc?.elevation ?? 0;
 
-    // Nearest sub-rectangle edge first for multi-rectangle rooms (Garden, Landing, Roof Terrace)
+    let refX = curCenterX;
+    let refY = curCenterY;
+    if (moveContext?.fromRoom && moveContext.fromRoom !== roomName) {
+      const entryNeighbor = moveContext.viaHallway || moveContext.fromRoom;
+      const entryFloor = MANOR_SPACES.find(s => s.name === entryNeighbor)?.floorKey;
+      if (!entryFloor || !space?.floorKey || entryFloor === space.floorKey) {
+        const portal = this.#findPortalBetween(
+          entryNeighbor,
+          roomName,
+          { x: curCenterX, y: curCenterY },
+          targetElev,
+          activeScene
+        );
+        if (portal) {
+          refX = portal.x;
+          refY = portal.y;
+        }
+      }
+    }
+
+    // Nearest sub-rectangle edge to entry portal / token center for multi-rectangle spaces
     const distToRect = (r) => {
-      const cx = Math.max(r.x, Math.min(curCenterX, r.x + r.width));
-      const cy = Math.max(r.y, Math.min(curCenterY, r.y + r.height));
-      return Math.hypot(curCenterX - cx, curCenterY - cy);
+      const cx = Math.max(r.x, Math.min(refX, r.x + r.width));
+      const cy = Math.max(r.y, Math.min(refY, r.y + r.height));
+      return Math.hypot(refX - cx, refY - cy);
     };
     const sortedShapes = [...shapes].sort((a, b) => distToRect(a) - distToRect(b));
 
@@ -1644,11 +1681,11 @@ export class Engine {
       const maxRow = Math.floor((rect.y + rect.height - 1) / gridSize);
       const rectCenterX = rect.x + rect.width / 2;
       const rectCenterY = rect.y + rect.height / 2;
-      const anchorX = rect.width > 1200
-        ? Math.max(rect.x + gridSize, Math.min(curCenterX, rect.x + rect.width - gridSize))
+      const anchorX = rect.width > 1200 || moveContext?.fromRoom
+        ? Math.max(rect.x + gridSize / 2, Math.min(refX, rect.x + rect.width - gridSize / 2))
         : rectCenterX;
-      const anchorY = rect.height > 1200
-        ? Math.max(rect.y + gridSize, Math.min(curCenterY, rect.y + rect.height - gridSize))
+      const anchorY = rect.height > 1200 || moveContext?.fromRoom
+        ? Math.max(rect.y + gridSize / 2, Math.min(refY, rect.y + rect.height - gridSize / 2))
         : rectCenterY;
 
       const cells = [];
@@ -2016,7 +2053,7 @@ export class Engine {
       }
     }
 
-    const placement = this.findOpenCellInRoom(doc, roomName, occupied, scene);
+    const placement = this.findOpenCellInRoom(doc, roomName, occupied, scene, { fromRoom });
     if (!placement) return false;
 
     return this.executeTokenMove(doc, placement, {
@@ -2077,15 +2114,33 @@ export class Engine {
         }
       }
 
-      const results = [];
-
+      const planned = [];
       for (const token of movingTokens) {
         const fromRoom = this.getRoomAt(token.document);
         const plan = await this.planNPCMovement(token.document, gmState, canvas.scene, { currentRound: nextRound });
         const targetRoom = plan.suggestedRoom || fromRoom;
+        planned.push({ token, fromRoom, plan, targetRoom });
+      }
 
+      // Reserve staying tokens' cells BEFORE assigning cells to moving tokens to prevent stacking
+      for (const entry of planned) {
+        if (entry.targetRoom === entry.fromRoom) {
+          const doc = entry.token.document;
+          reservedCells.add(`${doc.x},${doc.y},${doc.elevation ?? 0}`);
+        }
+      }
+
+      const results = [];
+      for (const entry of planned) {
+        const { token, fromRoom, plan, targetRoom } = entry;
         if (targetRoom !== fromRoom) {
-          const cell = this.findOpenCellInRoom(token.document, targetRoom, reservedCells, canvas.scene);
+          const cell = this.findOpenCellInRoom(
+            token.document,
+            targetRoom,
+            reservedCells,
+            canvas.scene,
+            { fromRoom, viaHallway: plan.viaHallway }
+          );
           if (cell) {
             results.push({
               token,

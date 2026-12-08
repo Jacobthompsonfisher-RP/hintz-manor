@@ -450,24 +450,34 @@ export class Importer {
       const floorSpaces = floorSpec
         ? MANOR_SPACES.filter(s => s.floorKey === floorSpec.key)
         : MANOR_SPACES;
+      const getAllowedShapes = (space) =>
+        Array.isArray(space.npcZones) && space.npcZones.length > 0 ? space.npcZones : space.shapes;
 
       const inValidSpace = floorSpaces.some(space =>
-        space.shapes.some(
+        getAllowedShapes(space).some(
           s => localX >= s.x && localX < s.x + s.width && localY >= s.y && localY < s.y + s.height
         )
       );
       if (inValidSpace || floorSpaces.length === 0) continue;
 
-      let nearestSpace = floorSpaces[0];
-      let minDist = Infinity;
-      for (const space of floorSpaces) {
-        for (const s of space.shapes) {
-          const rx = Math.max(s.x, Math.min(localX, s.x + s.width));
-          const ry = Math.max(s.y, Math.min(localY, s.y + s.height));
-          const d = Math.hypot(localX - rx, localY - ry);
-          if (d < minDist) {
-            minDist = d;
-            nearestSpace = space;
+      const containingSpace = floorSpaces.find(space =>
+        space.shapes.some(
+          s => localX >= s.x && localX < s.x + s.width && localY >= s.y && localY < s.y + s.height
+        )
+      );
+
+      let nearestSpace = containingSpace || floorSpaces[0];
+      if (!containingSpace) {
+        let minDist = Infinity;
+        for (const space of floorSpaces) {
+          for (const s of getAllowedShapes(space)) {
+            const rx = Math.max(s.x, Math.min(localX, s.x + s.width));
+            const ry = Math.max(s.y, Math.min(localY, s.y + s.height));
+            const d = Math.hypot(localX - rx, localY - ry);
+            if (d < minDist) {
+              minDist = d;
+              nearestSpace = space;
+            }
           }
         }
       }
@@ -919,13 +929,18 @@ export class Importer {
   static #findSpawnCellInSpace(scene, roomName, ox, oy, gridSize, occupiedCells, anchorPoint = null) {
     const space = MANOR_SPACES.find(s => s.name === roomName);
     const elevation = space?.elevation ?? 0;
-    const region = Array.from(scene?.regions || []).find(r => r.name === roomName);
-    const regionShapes = region?.shapes
-      ? Array.from(region.shapes).filter(s => typeof s.x === 'number' && typeof s.width === 'number')
-      : [];
-    const shapes = regionShapes.length > 0
-      ? regionShapes.map(s => ({ x: s.x, y: s.y, width: s.width, height: s.height }))
-      : (space?.shapes || []).map(s => ({ x: s.x + ox, y: s.y + oy, width: s.width, height: s.height }));
+    let shapes;
+    if (Array.isArray(space?.npcZones) && space.npcZones.length > 0) {
+      shapes = space.npcZones.map(s => ({ x: s.x + ox, y: s.y + oy, width: s.width, height: s.height }));
+    } else {
+      const region = Array.from(scene?.regions || []).find(r => r.name === roomName);
+      const regionShapes = region?.shapes
+        ? Array.from(region.shapes).filter(s => typeof s.x === 'number' && typeof s.width === 'number')
+        : [];
+      shapes = regionShapes.length > 0
+        ? regionShapes.map(s => ({ x: s.x, y: s.y, width: s.width, height: s.height }))
+        : (space?.shapes || []).map(s => ({ x: s.x + ox, y: s.y + oy, width: s.width, height: s.height }));
+    }
 
     if (shapes.length === 0) {
       const fx = Math.round((1500 + ox) / gridSize) * gridSize;
