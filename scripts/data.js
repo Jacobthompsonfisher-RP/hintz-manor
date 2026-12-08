@@ -124,7 +124,7 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#6b3e75',
     weaponEligible: true,
-    shapes: [{ x: 2000, y: 1700, width: 500, height: 700 }],
+    shapes: [{ x: 2000, y: 1700, width: 500, height: 600 }],
     defaultItems: ['Surgical Bonesaw', 'Laudanum Vial']
   },
   {
@@ -133,7 +133,11 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#733443',
     weaponEligible: true,
-    shapes: [{ x: 900, y: 2300, width: 500, height: 1200 }],
+    shapes: [
+      { x: 900, y: 2300, width: 300, height: 1200 },
+      { x: 1200, y: 2500, width: 200, height: 600 },
+      { x: 1200, y: 3300, width: 200, height: 200 }
+    ],
     defaultItems: ['Heavy Wine Magnum', 'Iron Corkscrew']
   },
   {
@@ -142,7 +146,11 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#4e677a',
     weaponEligible: true,
-    shapes: [{ x: 2000, y: 2400, width: 500, height: 1100 }],
+    shapes: [
+      { x: 2200, y: 2400, width: 300, height: 1100 },
+      { x: 2000, y: 2500, width: 200, height: 600 },
+      { x: 2000, y: 3300, width: 200, height: 200 }
+    ],
     defaultItems: ['Cast-Iron Flatiron', 'Lye Jug']
   },
   {
@@ -160,7 +168,10 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#555555',
     weaponEligible: false,
-    shapes: [{ x: 1400, y: 1700, width: 600, height: 1800 }],
+    shapes: [
+      { x: 1400, y: 1700, width: 500, height: 400 },
+      { x: 1400, y: 2100, width: 600, height: 1400 }
+    ],
     defaultItems: []
   },
 
@@ -198,7 +209,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#4c7b8a',
     weaponEligible: true,
-    shapes: [{ x: 800, y: 2200, width: 600, height: 200 }],
+    shapes: [{ x: 800, y: 2200, width: 200, height: 200 }],
     defaultItems: ['Straight Razor', 'Apothecary Bottle']
   },
   {
@@ -207,7 +218,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#4c7b8a',
     weaponEligible: true,
-    shapes: [{ x: 2000, y: 2200, width: 600, height: 200 }],
+    shapes: [{ x: 2400, y: 2200, width: 200, height: 200 }],
     defaultItems: ['Straight Razor', 'Apothecary Bottle']
   },
   {
@@ -243,7 +254,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#7a5038',
     weaponEligible: true,
-    shapes: [{ x: 2000, y: 3500, width: 600, height: 500 }],
+    shapes: [{ x: 2300, y: 3500, width: 300, height: 500 }],
     defaultItems: ['Ceremonial Rapier', 'Weighted Walking Cane']
   },
   {
@@ -323,8 +334,8 @@ export const MANOR_SPACES = [
     color: '#806844',
     weaponEligible: true,
     shapes: [
-      { x: 5000, y: 600, width: 400, height: 300 },
-      { x: 4700, y: 900, width: 700, height: 500 }
+      { x: 5000, y: 600, width: 400, height: 800 },
+      { x: 4700, y: 1100, width: 300, height: 300 }
     ],
     defaultItems: ['Carving Knife', 'Iron Ladle']
   },
@@ -336,6 +347,7 @@ export const MANOR_SPACES = [
     weaponEligible: true,
     shapes: [
       { x: 0, y: 0, width: 3800, height: 1600 },
+      { x: 3800, y: 0, width: 1600, height: 600 },
       { x: 5400, y: 0, width: 600, height: 1600 },
       { x: 3800, y: 1400, width: 1600, height: 200 },
       { x: 0, y: 1600, width: 800, height: 3200 },
@@ -350,7 +362,11 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#8f7236',
     weaponEligible: false,
-    shapes: [{ x: 1400, y: 2200, width: 600, height: 1800 }],
+    shapes: [
+      { x: 1000, y: 2200, width: 1400, height: 200 },
+      { x: 1400, y: 2400, width: 600, height: 1600 },
+      { x: 2000, y: 3500, width: 300, height: 500 }
+    ],
     defaultItems: []
   },
   {
@@ -359,7 +375,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6b6257',
     weaponEligible: false,
-    shapes: [{ x: 3800, y: 900, width: 900, height: 200 }],
+    shapes: [{ x: 3800, y: 900, width: 1200, height: 200 }],
     defaultItems: []
   },
 
@@ -397,7 +413,10 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#3f5378',
     weaponEligible: true,
-    shapes: [{ x: 1600, y: 1600, width: 400, height: 600 }],
+    shapes: [
+      { x: 1600, y: 1600, width: 400, height: 400 },
+      { x: 1600, y: 2000, width: 300, height: 200 }
+    ],
     defaultItems: ['Fireplace Poker', 'Letter Opener', 'Brass Paperweight']
   },
   {
@@ -406,7 +425,13 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#5a6ea0',
     weaponEligible: true,
-    shapes: [{ x: 2000, y: 1600, width: 600, height: 600 }],
+    shapes: [
+      { x: 2000, y: 1600, width: 600, height: 100 },
+      { x: 2000, y: 1700, width: 100, height: 300 },
+      { x: 2500, y: 1700, width: 100, height: 500 },
+      { x: 2200, y: 2100, width: 300, height: 100 },
+      { x: 2300, y: 1900, width: 200, height: 200 }
+    ],
     defaultItems: ['Fireplace Poker', 'Ornate Astrolabe']
   },
   {
@@ -521,12 +546,15 @@ export const MANOR_SPACES = [
     color: '#8f7236',
     weaponEligible: false,
     shapes: [
-      { x: 1100, y: 2200, width: 1200, height: 300 },
-      { x: 1200, y: 2500, width: 200, height: 1100 },
-      { x: 2000, y: 2500, width: 200, height: 1100 },
+      { x: 1100, y: 2200, width: 1200, height: 200 },
+      { x: 1200, y: 2400, width: 1000, height: 100 },
+      { x: 1200, y: 2500, width: 200, height: 1000 },
+      { x: 2000, y: 2500, width: 200, height: 900 },
       { x: 1400, y: 2500, width: 400, height: 400 },
       { x: 800, y: 3300, width: 400, height: 200 },
-      { x: 1300, y: 3400, width: 1000, height: 200 }
+      { x: 1300, y: 3500, width: 100, height: 100 },
+      { x: 1400, y: 3400, width: 900, height: 200 },
+      { x: 1900, y: 2100, width: 200, height: 100 }
     ],
     defaultItems: []
   },
@@ -679,15 +707,15 @@ export const ROOM_GRAPH = {
     'Game Parlor', 'Den', 'Library 1F', 'Bathroom (1F West)', 'Bathroom (1F East)',
     'Dining Room', 'Kitchen', 'Ballroom', 'Coat Check', 'Garden', 'Landing'
   ],
-  'Game Parlor': ['Central Hall 1F', 'Den'],
-  'Den': ['Central Hall 1F', 'Game Parlor', 'Library 1F', 'Garden'],
-  'Library 1F': ['Central Hall 1F', 'Den', 'Library 2F'],
+  'Game Parlor': ['Central Hall 1F'],
+  'Den': ['Central Hall 1F', 'Garden'],
+  'Library 1F': ['Central Hall 1F', 'Library 2F'],
   'Bathroom (1F West)': ['Central Hall 1F'],
   'Bathroom (1F East)': ['Central Hall 1F'],
   'Dining Room': ['Central Hall 1F', 'Kitchen'],
   'Kitchen': ['Central Hall 1F', 'Dining Room', 'Basement Hall', 'Landing', 'Garden'],
-  'Ballroom': ['Central Hall 1F', 'Coat Check', 'Garden'],
-  'Coat Check': ['Central Hall 1F', 'Ballroom'],
+  'Ballroom': ['Central Hall 1F', 'Garden'],
+  'Coat Check': ['Central Hall 1F'],
   'Garden': ['Basement Hall', 'Den', 'Kitchen', 'Ballroom', 'Central Hall 1F', 'Staff Hallway', 'Staff Kitchen/Dining'],
   'Staff Hallway': [
     'Garden', 'Staff Bedroom 1', 'Staff Bedroom 2', 'Staff Bedroom 3', 'Staff Bedroom 4',
@@ -711,10 +739,10 @@ export const ROOM_GRAPH = {
     'Art Room', 'Gallery'
   ],
   'Master Bedroom': ['Landing', 'Master Closet', 'Master Bath'],
-  'Master Closet': ['Master Bedroom', 'Master Bath'],
-  'Master Bath': ['Master Bedroom', 'Master Closet'],
-  'Office': ['Landing', 'Library 2F'],
-  'Library 2F': ['Landing', 'Office', 'Library 1F', 'Observatory'],
+  'Master Closet': ['Master Bedroom'],
+  'Master Bath': ['Master Bedroom'],
+  'Office': ['Landing'],
+  'Library 2F': ['Landing', 'Library 1F', 'Observatory'],
   'Bathroom (2F NW)': ['Landing'],
   'Bathroom (2F NE)': ['Landing'],
   'Bathroom (2F SE)': ['Landing'],
@@ -724,8 +752,8 @@ export const ROOM_GRAPH = {
   'Guest Room 4': ['Landing'],
   'Guest Room 5': ['Landing'],
   'Guest Room 6': ['Landing'],
-  'Art Room': ['Landing', 'Gallery'],
-  'Gallery': ['Landing', 'Art Room'],
+  'Art Room': ['Landing'],
+  'Gallery': ['Landing'],
 
   // Roof
   'Roof Terrace': ['Landing', 'Storage Shed', 'Observatory', 'Greenhouse', 'Tearoom'],

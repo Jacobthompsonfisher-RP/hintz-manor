@@ -324,34 +324,43 @@ export class Importer {
       }
     }
 
-    // 4. Auto-migrate legacy v2.1.0..v2.1.2 misaligned Roof Greenhouse / Tearoom regions & walls
+    // 4. Auto-sync all 48 Manor Room & Transit Space regions to MANOR_SPACES (+ ox, + oy)
     const { ox, oy } = this.getSceneOriginOffset(scene);
     const currentRegions = Array.from(scene.regions || []);
-    const greenhouseRegion = currentRegions.find(r => r.name === 'Greenhouse');
-    const ghShape = greenhouseRegion?.shapes?.find?.(s => s.type === 'rectangle') || greenhouseRegion?.shapes?.[0];
-    if (ghShape && ghShape.x === 2000 + ox) {
-      const targetNames = ['Greenhouse', 'Tearoom', 'Roof Terrace'];
-      const shapeUpdates = [];
-      for (const name of targetNames) {
-        const region = currentRegions.find(r => r.name === name);
-        const space = MANOR_SPACES.find(s => s.name === name);
-        if (region && space) {
-          shapeUpdates.push({
-            _id: region.id,
-            shapes: space.shapes.map(s => ({
-              type: 'rectangle',
-              x: s.x + ox,
-              y: s.y + oy,
-              width: s.width,
-              height: s.height
-            }))
-          });
-        }
+    const sameShapes = (actualShapes, expectedShapes) => {
+      const list = Array.from(actualShapes || []);
+      if (list.length !== expectedShapes.length) return false;
+      return expectedShapes.every((exp, idx) => {
+        const act = list[idx];
+        return (
+          act &&
+          (act.type === 'rectangle' || typeof act.x === 'number') &&
+          act.x === exp.x &&
+          act.y === exp.y &&
+          act.width === exp.width &&
+          act.height === exp.height
+        );
+      });
+    };
+
+    const shapeUpdates = [];
+    for (const space of MANOR_SPACES) {
+      const region = currentRegions.find(r => r.name === space.name);
+      if (!region) continue;
+      const expectedShapes = space.shapes.map(s => ({
+        type: 'rectangle',
+        x: s.x + ox,
+        y: s.y + oy,
+        width: s.width,
+        height: s.height
+      }));
+      if (!sameShapes(region.shapes, expectedShapes)) {
+        shapeUpdates.push({ _id: region.id, shapes: expectedShapes });
       }
-      if (shapeUpdates.length > 0) {
-        await scene.updateEmbeddedDocuments('Region', shapeUpdates);
-        changed = true;
-      }
+    }
+    if (shapeUpdates.length > 0) {
+      await scene.updateEmbeddedDocuments('Region', shapeUpdates);
+      changed = true;
     }
 
     const levelRoof = Array.from(scene.levels || []).find(
@@ -411,6 +420,89 @@ export class Importer {
         await scene.createEmbeddedDocuments('Wall', replacementWalls);
         changed = true;
       }
+    }
+
+    // 5. Rescue any active NPC tokens currently stranded inside voids, pillars, or outside valid floor spaces
+    const gridSize = scene.grid?.size || 100;
+    const allTokens = Array.from(scene.tokens || []);
+    const tokenFields = foundry.documents?.BaseToken?.schema?.fields || {};
+    const occupiedCells = new Set(
+      allTokens
+        .filter(t => !t.hidden)
+        .map(t => `${t.x},${t.y},${t.elevation ?? 0}`)
+    );
+
+    const rescueUpdates = [];
+    for (const tokenDoc of allTokens) {
+      if (tokenDoc.hidden) continue;
+      const npcId =
+        tokenDoc.actor?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
+        NPC_ROSTER.find(n => n.name === tokenDoc.name)?.id;
+      if (!npcId) continue;
+
+      const elev = tokenDoc.elevation ?? 0;
+      const floorSpec = MANOR_FLOORS.find(f => elev >= f.bottom && elev < f.top);
+      const cx = (tokenDoc.x ?? 0) + ((tokenDoc.width || 1) * gridSize) / 2;
+      const cy = (tokenDoc.y ?? 0) + ((tokenDoc.height || 1) * gridSize) / 2;
+      const localX = cx - ox;
+      const localY = cy - oy;
+
+      const floorSpaces = floorSpec
+        ? MANOR_SPACES.filter(s => s.floorKey === floorSpec.key)
+        : MANOR_SPACES;
+
+      const inValidSpace = floorSpaces.some(space =>
+        space.shapes.some(
+          s => localX >= s.x && localX < s.x + s.width && localY >= s.y && localY < s.y + s.height
+        )
+      );
+      if (inValidSpace || floorSpaces.length === 0) continue;
+
+      let nearestSpace = floorSpaces[0];
+      let minDist = Infinity;
+      for (const space of floorSpaces) {
+        for (const s of space.shapes) {
+          const rx = Math.max(s.x, Math.min(localX, s.x + s.width));
+          const ry = Math.max(s.y, Math.min(localY, s.y + s.height));
+          const d = Math.hypot(localX - rx, localY - ry);
+          if (d < minDist) {
+            minDist = d;
+            nearestSpace = space;
+          }
+        }
+      }
+
+      occupiedCells.delete(`${tokenDoc.x},${tokenDoc.y},${elev}`);
+      const rescuedCell = this.#findSpawnCellInSpace(
+        scene,
+        nearestSpace.name,
+        ox,
+        oy,
+        gridSize,
+        occupiedCells,
+        { x: cx, y: cy }
+      );
+      const patch = {
+        _id: tokenDoc.id,
+        x: rescuedCell.x,
+        y: rescuedCell.y,
+        elevation: rescuedCell.elevation
+      };
+      const targetFloor = MANOR_FLOORS.find(f => f.key === nearestSpace.floorKey);
+      const levelDoc = targetFloor
+        ? Array.from(scene.levels || []).find(
+            l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === targetFloor.key || l.name === targetFloor.name
+          )
+        : null;
+      if ('level' in tokenFields && levelDoc) {
+        patch.level = levelDoc.id;
+      }
+      rescueUpdates.push(patch);
+    }
+
+    if (rescueUpdates.length > 0) {
+      await scene.updateEmbeddedDocuments('Token', rescueUpdates, { teleport: true, animate: false });
+      changed = true;
     }
 
     if (changed && canvas?.ready && canvas.scene?.id === scene.id) {
@@ -754,7 +846,11 @@ export class Importer {
     const tokenFields = foundry.documents?.BaseToken?.schema?.fields || {};
     const { ox, oy } = this.getSceneOriginOffset(scene);
     const gridSize = scene.grid?.size || 100;
-    const roomCounts = new Map();
+    const occupiedCells = new Set(
+      Array.from(scene.tokens || [])
+        .filter(t => !t.hidden)
+        .map(t => `${t.x},${t.y},${t.elevation ?? 0}`)
+    );
     const toSpawn = [];
 
     const allowedIds = activeNpcIds ? new Set(['lord-hintz', ...activeNpcIds]) : null;
@@ -778,30 +874,15 @@ export class Importer {
         l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === floorSpec.key || l.name === floorSpec.name
       ) || Array.from(scene.levels || [])[0];
 
-      const roomRect = this.#findRoomBounds(scene, npc.startingRoom, ox, oy) || {
-        x: 1500 + ox,
-        y: 2500 + oy,
-        width: 400,
-        height: 400
-      };
-
-      const idx = roomCounts.get(npc.startingRoom) || 0;
-      roomCounts.set(npc.startingRoom, idx + 1);
-
-      const centerX = roomRect.x + roomRect.width / 2;
-      const centerY = roomRect.y + roomRect.height / 2;
-      const offsetCol = (idx % 3) - 1;
-      const offsetRow = Math.floor(idx / 3);
-
-      const x = Math.round((centerX + offsetCol * gridSize - gridSize / 2) / gridSize) * gridSize;
-      const y = Math.round((centerY + offsetRow * gridSize - gridSize / 2) / gridSize) * gridSize;
+      const anchor = npc.startingRoom === 'Garden' ? { x: 2800 + ox, y: 2900 + oy } : null;
+      const cell = this.#findSpawnCellInSpace(scene, npc.startingRoom, ox, oy, gridSize, occupiedCells, anchor);
 
       const tokenData = {
         name: npc.name,
         actorId: actor.id,
         actorLink: true,
-        x,
-        y,
+        x: cell.x,
+        y: cell.y,
         elevation: floorSpec.bottom,
         texture: { src: actor.img || npc.avatar || 'icons/svg/mystery-man.svg' },
         sight: { enabled: true }
@@ -825,24 +906,80 @@ export class Importer {
   }
 
   /**
-   * Finds rectangular bounds for a named space on the scene (Region first, then MANOR_SPACES + offset).
+   * Selects an unoccupied grid-aligned cell whose center lies inside one of roomName's rectangles.
    * @param {Scene} scene
    * @param {string} roomName
    * @param {number} ox
    * @param {number} oy
-   * @returns {{x: number, y: number, width: number, height: number}|null}
+   * @param {number} gridSize
+   * @param {Set<string>} occupiedCells
+   * @param {{x:number,y:number}|null} [anchorPoint=null]
+   * @returns {{x: number, y: number, elevation: number}}
    */
-  static #findRoomBounds(scene, roomName, ox, oy) {
-    const region = scene.regions?.find(r => r.name === roomName);
-    const rectShape = region?.shapes?.find?.(s => s.type === 'rectangle') || region?.shapes?.[0];
-    if (rectShape && typeof rectShape.x === 'number' && typeof rectShape.width === 'number') {
-      return { x: rectShape.x, y: rectShape.y, width: rectShape.width, height: rectShape.height };
-    }
+  static #findSpawnCellInSpace(scene, roomName, ox, oy, gridSize, occupiedCells, anchorPoint = null) {
     const space = MANOR_SPACES.find(s => s.name === roomName);
-    if (space?.shapes?.[0]) {
-      const s = space.shapes[0];
-      return { x: s.x + ox, y: s.y + oy, width: s.width, height: s.height };
+    const elevation = space?.elevation ?? 0;
+    const region = Array.from(scene?.regions || []).find(r => r.name === roomName);
+    const regionShapes = region?.shapes
+      ? Array.from(region.shapes).filter(s => typeof s.x === 'number' && typeof s.width === 'number')
+      : [];
+    const shapes = regionShapes.length > 0
+      ? regionShapes.map(s => ({ x: s.x, y: s.y, width: s.width, height: s.height }))
+      : (space?.shapes || []).map(s => ({ x: s.x + ox, y: s.y + oy, width: s.width, height: s.height }));
+
+    if (shapes.length === 0) {
+      const fx = Math.round((1500 + ox) / gridSize) * gridSize;
+      const fy = Math.round((2500 + oy) / gridSize) * gridSize;
+      occupiedCells.add(`${fx},${fy},${elevation}`);
+      return { x: fx, y: fy, elevation };
     }
-    return null;
+
+    const sortedShapes = [...shapes].sort((a, b) => {
+      if (anchorPoint) {
+        const ax = Math.max(a.x, Math.min(anchorPoint.x, a.x + a.width));
+        const ay = Math.max(a.y, Math.min(anchorPoint.y, a.y + a.height));
+        const bx = Math.max(b.x, Math.min(anchorPoint.x, b.x + b.width));
+        const by = Math.max(b.y, Math.min(anchorPoint.y, b.y + b.height));
+        return Math.hypot(anchorPoint.x - ax, anchorPoint.y - ay) - Math.hypot(anchorPoint.x - bx, anchorPoint.y - by);
+      }
+      return b.width * b.height - a.width * a.height;
+    });
+
+    for (const rect of sortedShapes) {
+      const minCol = Math.floor(rect.x / gridSize);
+      const maxCol = Math.floor((rect.x + rect.width - 1) / gridSize);
+      const minRow = Math.floor(rect.y / gridSize);
+      const maxRow = Math.floor((rect.y + rect.height - 1) / gridSize);
+      const focusX = anchorPoint ? Math.max(rect.x + gridSize / 2, Math.min(anchorPoint.x, rect.x + rect.width - gridSize / 2)) : rect.x + rect.width / 2;
+      const focusY = anchorPoint ? Math.max(rect.y + gridSize / 2, Math.min(anchorPoint.y, rect.y + rect.height - gridSize / 2)) : rect.y + rect.height / 2;
+
+      const cells = [];
+      for (let col = minCol; col <= maxCol; col++) {
+        for (let row = minRow; row <= maxRow; row++) {
+          const tx = col * gridSize;
+          const ty = row * gridSize;
+          const cx = tx + gridSize / 2;
+          const cy = ty + gridSize / 2;
+          if (cx >= rect.x && cx < rect.x + rect.width && cy >= rect.y && cy < rect.y + rect.height) {
+            cells.push({ x: tx, y: ty, d2: (cx - focusX) ** 2 + (cy - focusY) ** 2 });
+          }
+        }
+      }
+      cells.sort((a, b) => a.d2 - b.d2);
+
+      for (const cell of cells) {
+        const key = `${cell.x},${cell.y},${elevation}`;
+        if (!occupiedCells.has(key)) {
+          occupiedCells.add(key);
+          return { x: cell.x, y: cell.y, elevation };
+        }
+      }
+    }
+
+    const r0 = sortedShapes[0];
+    const tx = Math.floor(r0.x / gridSize) * gridSize;
+    const ty = Math.floor(r0.y / gridSize) * gridSize;
+    occupiedCells.add(`${tx},${ty},${elevation}`);
+    return { x: tx, y: ty, elevation };
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "hintz-manor",
-  "version": "2.1.4",
+  "version": "2.1.5",
   "description": "A Clue-inspired murder mystery and automated evidence/movement engine for Foundry VTT (V14).",
   "main": "scripts/main.js",
   "type": "module",

@@ -510,29 +510,25 @@ export class Engine {
     const gridSize = canvas.grid?.size || 100;
     const elevation = doc.elevation ?? 0;
 
-    const point = target.center
-      ? { x: target.center.x, y: target.center.y, elevation }
+    // Always prefer authoritative TokenDocument coordinates over PIXI sprite center,
+    // which lags behind mid-animation during multi-waypoint or teleport moves.
+    const hasDocCoords = typeof doc.x === 'number' && typeof doc.y === 'number';
+    const point = hasDocCoords
+      ? {
+          x: doc.x + (doc.width ? (doc.width * gridSize) / 2 : 0),
+          y: doc.y + (doc.height ? (doc.height * gridSize) / 2 : 0),
+          elevation
+        }
       : {
-          x: (doc.x ?? 0) + (doc.width ? (doc.width * gridSize) / 2 : 0),
-          y: (doc.y ?? 0) + (doc.height ? (doc.height * gridSize) / 2 : 0),
+          x: target.center?.x ?? 0,
+          y: target.center?.y ?? 0,
           elevation
         };
 
     const isSurfaceRegion = (name) => !name || name.toLowerCase().startsWith('unnamed') || name.endsWith('Floor Surface');
     const isEligible = (name) => Boolean(MANOR_SPACES.find(s => s.name === name)?.weaponEligible);
 
-    // 1. Check V14 native TokenDocument.regions first (prioritizing weapon-eligible rooms)
-    if (doc.regions?.size) {
-      const names = [];
-      for (const region of doc.regions) {
-        const name = region.name?.trim();
-        if (!isSurfaceRegion(name)) names.push(name);
-      }
-      const preferred = names.find(isEligible) || names[0];
-      if (preferred) return preferred;
-    }
-
-    // 2. Test Scene Regions filtered to matching floor elevation
+    // 1. Test Scene Regions filtered to matching floor elevation at authoritative coordinates
     if (canvas.regions?.placeables) {
       const hits = [];
       for (const region of canvas.regions.placeables) {
@@ -557,7 +553,7 @@ export class Engine {
       }
     }
 
-    // 3. Coordinate fallback using MANOR_SPACES + scene padding offset
+    // 2. Coordinate check against MANOR_SPACES + scene padding offset
     const { ox, oy } = Importer.getSceneOriginOffset(canvas.scene);
     const localX = point.x - ox;
     const localY = point.y - oy;
@@ -575,6 +571,21 @@ export class Engine {
     }
     if (spaceHits.length > 0) {
       return spaceHits.find(isEligible) || spaceHits[0];
+    }
+
+    // 3. Fallback to V14 TokenDocument.regions matching floor elevation
+    if (doc.regions?.size) {
+      const names = [];
+      for (const region of doc.regions) {
+        const name = region.name?.trim();
+        if (isSurfaceRegion(name)) continue;
+        if (region.elevation && typeof region.elevation.bottom === 'number' && typeof region.elevation.top === 'number') {
+          if (elevation < region.elevation.bottom || elevation >= region.elevation.top) continue;
+        }
+        names.push(name);
+      }
+      const preferred = names.find(isEligible) || names[0];
+      if (preferred) return preferred;
     }
 
     return 'Corridor';
@@ -1183,6 +1194,42 @@ export class Engine {
   }
 
   /**
+   * Resolves the nearest valid Manor Space on the token's current floor elevation.
+   * Prevents displaced or off-region tokens from falling back across all 4 floors.
+   * @param {TokenDocument|Token} tokenDoc
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {string}
+   */
+  static getNearestSpaceOnFloor(tokenDoc, scene = canvas?.scene) {
+    const doc = tokenDoc?.document || tokenDoc;
+    const activeScene = scene || canvas?.scene;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const elev = doc?.elevation ?? 0;
+    const cx = (doc?.x ?? 0) + ((doc?.width || 1) * gridSize) / 2;
+    const cy = (doc?.y ?? 0) + ((doc?.height || 1) * gridSize) / 2;
+    const floorKey = MANOR_FLOORS.find(f => elev >= f.bottom && elev < f.top)?.key;
+    const candidates = floorKey
+      ? MANOR_SPACES.filter(s => s.floorKey === floorKey)
+      : MANOR_SPACES;
+
+    let bestName = candidates[0]?.name || 'Central Hall 1F';
+    let bestDist = Infinity;
+    for (const space of candidates) {
+      const shapes = this.getRoomShapesOnScene(space.name, activeScene);
+      for (const rect of shapes) {
+        const px = Math.max(rect.x, Math.min(cx, rect.x + rect.width));
+        const py = Math.max(rect.y, Math.min(cy, rect.y + rect.height));
+        const d = Math.hypot(cx - px, cy - py);
+        if (d < bestDist) {
+          bestDist = d;
+          bestName = space.name;
+        }
+      }
+    }
+    return bestName;
+  }
+
+  /**
    * Computes valid single-round destinations: all 1-hop neighbors plus 2-hop rooms reached by passing
    * through one adjacent transit hallway/landing within MAX_TRANSIT_SQUARES (~8.5 grid squares).
    * @param {TokenDocument|Token} tokenDoc
@@ -1203,6 +1250,20 @@ export class Engine {
     const maxSquares = HINTZ_MANOR.DEFAULTS.MAX_TRANSIT_SQUARES ?? 8.5;
     const transitSet = new Set(TRANSIT_SPACES);
 
+    // Off-region tokens ('Corridor' / 'Unknown') recover cleanly to the nearest space on their floor
+    if (!adjMap.has(currentRoom)) {
+      const nearest = this.getNearestSpaceOnFloor(doc, activeScene);
+      const nearestFloor = MANOR_SPACES.find(s => s.name === nearest)?.floorKey;
+      const recoverOptions = [{ room: nearest, viaHallway: null }];
+      for (const neighbor of adjMap.get(nearest) || []) {
+        const nFloor = MANOR_SPACES.find(s => s.name === neighbor)?.floorKey;
+        if (!nearestFloor || nFloor === nearestFloor) {
+          recoverOptions.push({ room: neighbor, viaHallway: null });
+        }
+      }
+      return recoverOptions;
+    }
+
     const direct = Array.from(adjMap.get(currentRoom) || []);
     const options = direct.map(room => ({ room, viaHallway: null }));
     const seenRooms = new Set([currentRoom, ...direct]);
@@ -1220,9 +1281,8 @@ export class Engine {
     }
 
     if (options.length === 0) {
-      for (const space of MANOR_SPACES) {
-        if (space.name !== currentRoom) options.push({ room: space.name, viaHallway: null });
-      }
+      const nearest = this.getNearestSpaceOnFloor(doc, activeScene);
+      options.push({ room: nearest, viaHallway: null });
     }
 
     return options;
@@ -1282,6 +1342,17 @@ export class Engine {
     // Dead victim never moves
     if (npcId === 'lord-hintz' && gmState?.solution) {
       return { suggestedRoom: currentRoom, viaHallway: null, pathReason: 'Victim slain', moved: false };
+    }
+
+    // Displaced tokens off-region step cleanly back into the nearest space on their floor
+    if (currentRoom === 'Corridor' || currentRoom === 'Unknown') {
+      const nearest = this.getNearestSpaceOnFloor(doc, scene);
+      return {
+        suggestedRoom: nearest,
+        viaHallway: null,
+        pathReason: `Returning to nearest room (${nearest})`,
+        moved: false
+      };
     }
 
     const allRooms = MANOR_SPACES.map(s => s.name);
@@ -1490,6 +1561,44 @@ export class Engine {
   }
 
   /**
+   * Counts how many cardinal grid sides of cell (tx, ty) are sealed by solid non-door walls at targetElev.
+   */
+  static #countBlockingWallSides(tx, ty, gridSize, targetElev, scene) {
+    const walls = scene?.walls ? Array.from(scene.walls) : [];
+    if (walls.length === 0) return 0;
+
+    let blockedN = false;
+    let blockedS = false;
+    let blockedW = false;
+    let blockedE = false;
+
+    for (const w of walls) {
+      if (!w || w.move === 0 || w.door === 1) continue;
+      if (w.elevation && typeof w.elevation.bottom === 'number' && typeof w.elevation.top === 'number') {
+        if (targetElev < w.elevation.bottom || targetElev >= w.elevation.top) continue;
+      }
+      const [x1, y1, x2, y2] = w.c || [];
+      if (x1 === x2) {
+        const lo = Math.min(y1, y2);
+        const hi = Math.max(y1, y2);
+        if (lo <= ty && hi >= ty + gridSize) {
+          if (x1 === tx) blockedW = true;
+          if (x1 === tx + gridSize) blockedE = true;
+        }
+      } else if (y1 === y2) {
+        const lo = Math.min(x1, x2);
+        const hi = Math.max(x1, x2);
+        if (lo <= tx && hi >= tx + gridSize) {
+          if (y1 === ty) blockedN = true;
+          if (y1 === ty + gridSize) blockedS = true;
+        }
+      }
+    }
+
+    return (blockedN ? 1 : 0) + (blockedS ? 1 : 0) + (blockedW ? 1 : 0) + (blockedE ? 1 : 0);
+  }
+
+  /**
    * Finds an unoccupied grid-snapped cell inside roomName, choosing the rectangle closest to the token's
    * current coordinates so multiple tokens never stack on the same square.
    * @param {TokenDocument|Token} tokenDoc
@@ -1550,12 +1659,13 @@ export class Engine {
           const cx = tx + gridSize / 2;
           const cy = ty + gridSize / 2;
           if (cx >= rect.x && cx < rect.x + rect.width && cy >= rect.y && cy < rect.y + rect.height) {
+            const wallSides = this.#countBlockingWallSides(tx, ty, gridSize, targetElev, activeScene);
             const d2 = (cx - anchorX) ** 2 + (cy - anchorY) ** 2;
-            cells.push({ x: tx, y: ty, d2 });
+            cells.push({ x: tx, y: ty, isPocket: wallSides >= 3 ? 1 : 0, d2 });
           }
         }
       }
-      cells.sort((a, b) => a.d2 - b.d2);
+      cells.sort((a, b) => a.isPocket - b.isPocket || a.d2 - b.d2);
 
       for (const cell of cells) {
         const key = `${cell.x},${cell.y},${targetElev}`;
@@ -1584,6 +1694,307 @@ export class Engine {
   }
 
   /**
+   * Finds the best doorway or open boundary midpoint connecting roomA and roomB on targetElev.
+   */
+  static #findPortalBetween(roomA, roomB, nearPoint, targetElev, scene) {
+    const activeScene = scene || canvas?.scene;
+    const shapesA = this.getRoomShapesOnScene(roomA, activeScene);
+    const shapesB = this.getRoomShapesOnScene(roomB, activeScene);
+    if (shapesA.length === 0 || shapesB.length === 0) return null;
+
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const walls = activeScene?.walls ? Array.from(activeScene.walls) : [];
+    const onFloor = (w) => {
+      if (!w) return false;
+      if (w.elevation && typeof w.elevation.bottom === 'number' && typeof w.elevation.top === 'number') {
+        return targetElev >= w.elevation.bottom && targetElev < w.elevation.top;
+      }
+      return true;
+    };
+
+    const distToShapes = (pt, shapes) => {
+      let min = Infinity;
+      for (const r of shapes) {
+        const cx = Math.max(r.x, Math.min(pt.x, r.x + r.width));
+        const cy = Math.max(r.y, Math.min(pt.y, r.y + r.height));
+        const d = Math.hypot(pt.x - cx, pt.y - cy);
+        if (d < min) min = d;
+      }
+      return min;
+    };
+
+    const portals = [];
+    for (const w of walls) {
+      if (!onFloor(w) || w.door !== 1 || !Array.isArray(w.c)) continue;
+      const mid = { x: (w.c[0] + w.c[2]) / 2, y: (w.c[1] + w.c[3]) / 2 };
+      if (distToShapes(mid, shapesA) <= 105 && distToShapes(mid, shapesB) <= 105) {
+        portals.push(mid);
+      }
+    }
+
+    if (portals.length === 0) {
+      const blockers = walls.filter(w => onFloor(w) && w.move > 0 && w.door !== 1 && Array.isArray(w.c));
+      const isEdgeBlockedVertical = (x, y) =>
+        blockers.some(w => w.c[0] === x && w.c[2] === x && Math.min(w.c[1], w.c[3]) <= y && Math.max(w.c[1], w.c[3]) >= y + gridSize);
+      const isEdgeBlockedHorizontal = (x, y) =>
+        blockers.some(w => w.c[1] === y && w.c[3] === y && Math.min(w.c[0], w.c[2]) <= x && Math.max(w.c[0], w.c[2]) >= x + gridSize);
+
+      for (const ra of shapesA) {
+        for (const rb of shapesB) {
+          if (ra.x + ra.width === rb.x || rb.x + rb.width === ra.x) {
+            const x = ra.x + ra.width === rb.x ? rb.x : ra.x;
+            const y0 = Math.max(ra.y, rb.y);
+            const y1 = Math.min(ra.y + ra.height, rb.y + rb.height);
+            for (let y = y0; y + gridSize <= y1; y += gridSize) {
+              if (!isEdgeBlockedVertical(x, y)) portals.push({ x, y: y + gridSize / 2 });
+            }
+          }
+          if (ra.y + ra.height === rb.y || rb.y + rb.height === ra.y) {
+            const y = ra.y + ra.height === rb.y ? rb.y : ra.y;
+            const x0 = Math.max(ra.x, rb.x);
+            const x1 = Math.min(ra.x + ra.width, rb.x + rb.width);
+            for (let x = x0; x + gridSize <= x1; x += gridSize) {
+              if (!isEdgeBlockedHorizontal(x, y)) portals.push({ x: x + gridSize / 2, y });
+            }
+          }
+        }
+      }
+    }
+
+    if (portals.length === 0) return null;
+    portals.sort(
+      (a, b) =>
+        Math.hypot(a.x - nearPoint.x, a.y - nearPoint.y) -
+        Math.hypot(b.x - nearPoint.x, b.y - nearPoint.y)
+    );
+    return portals[0];
+  }
+
+  /**
+   * Snaps a point into the grid cell of targetRoom closest to that point (on targetElev).
+   */
+  static #snapPointInsideRoom(pt, targetRoom, targetElev, scene) {
+    const activeScene = scene || canvas?.scene;
+    const shapes = this.getRoomShapesOnScene(targetRoom, activeScene);
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+
+    if (shapes.length === 0) {
+      return {
+        x: Math.floor(pt.x / gridSize) * gridSize,
+        y: Math.floor(pt.y / gridSize) * gridSize,
+        elevation: targetElev,
+        snapped: true
+      };
+    }
+
+    let bestCell = null;
+    let bestD2 = Infinity;
+    for (const rect of shapes) {
+      const minCol = Math.floor(rect.x / gridSize);
+      const maxCol = Math.floor((rect.x + rect.width - 1) / gridSize);
+      const minRow = Math.floor(rect.y / gridSize);
+      const maxRow = Math.floor((rect.y + rect.height - 1) / gridSize);
+      for (let col = minCol; col <= maxCol; col++) {
+        for (let row = minRow; row <= maxRow; row++) {
+          const tx = col * gridSize;
+          const ty = row * gridSize;
+          const cx = tx + gridSize / 2;
+          const cy = ty + gridSize / 2;
+          if (cx >= rect.x && cx < rect.x + rect.width && cy >= rect.y && cy < rect.y + rect.height) {
+            const d2 = (cx - pt.x) ** 2 + (cy - pt.y) ** 2;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestCell = { x: tx, y: ty, elevation: targetElev, snapped: true };
+            }
+          }
+        }
+      }
+    }
+
+    return (
+      bestCell || {
+        x: Math.floor(pt.x / gridSize) * gridSize,
+        y: Math.floor(pt.y / gridSize) * gridSize,
+        elevation: targetElev,
+        snapped: true
+      }
+    );
+  }
+
+  /**
+   * Finds an intermediate corridor cell inside hallwayName so cA -> mid -> cB avoids interior blockers
+   * (such as 2F mezzanine railings, 1F staircase walls, or outbuildings).
+   */
+  static #findClearCornerInHallway(cellA, cellB, hallwayName, targetElev, scene) {
+    const intersects = foundry?.utils?.lineSegmentIntersects;
+    const activeScene = scene || canvas?.scene;
+    if (!intersects || !cellA || !cellB || !hallwayName) return null;
+
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const walls = activeScene?.walls ? Array.from(activeScene.walls) : [];
+    const blockers = walls.filter(w => {
+      if (!w || w.move === 0 || w.door === 1 || !Array.isArray(w.c)) return false;
+      if (w.elevation && typeof w.elevation.bottom === 'number' && typeof w.elevation.top === 'number') {
+        return targetElev >= w.elevation.bottom && targetElev < w.elevation.top;
+      }
+      return true;
+    });
+    if (blockers.length === 0) return null;
+
+    const segClear = (p1, p2) =>
+      !blockers.some(w => intersects(p1, p2, { x: w.c[0], y: w.c[1] }, { x: w.c[2], y: w.c[3] }));
+
+    const cA = { x: cellA.x + gridSize / 2, y: cellA.y + gridSize / 2 };
+    const cB = { x: cellB.x + gridSize / 2, y: cellB.y + gridSize / 2 };
+    if (segClear(cA, cB)) return null;
+
+    const shapes = this.getRoomShapesOnScene(hallwayName, activeScene);
+    let bestCorner = null;
+    let bestCost = Infinity;
+
+    for (const rect of shapes) {
+      const minCol = Math.floor(rect.x / gridSize);
+      const maxCol = Math.floor((rect.x + rect.width - 1) / gridSize);
+      const minRow = Math.floor(rect.y / gridSize);
+      const maxRow = Math.floor((rect.y + rect.height - 1) / gridSize);
+      for (let col = minCol; col <= maxCol; col++) {
+        for (let row = minRow; row <= maxRow; row++) {
+          const tx = col * gridSize;
+          const ty = row * gridSize;
+          const cM = { x: tx + gridSize / 2, y: ty + gridSize / 2 };
+          if (cM.x >= rect.x && cM.x < rect.x + rect.width && cM.y >= rect.y && cM.y < rect.y + rect.height) {
+            if (!segClear(cA, cM) || !segClear(cM, cB)) continue;
+            const cost = Math.hypot(cM.x - cA.x, cM.y - cA.y) + Math.hypot(cB.x - cM.x, cB.y - cM.y);
+            if (cost < bestCost) {
+              bestCost = cost;
+              bestCorner = { x: tx, y: ty, elevation: targetElev, snapped: true };
+            }
+          }
+        }
+      }
+    }
+
+    return bestCorner;
+  }
+
+  /**
+   * Computes doorway-guided Foundry V14 movement waypoints for a same-floor move.
+   * Ensures tokens walk through doorways/corridors and arrive at the exact target cell.
+   * @param {TokenDocument|Token} tokenDoc
+   * @param {{x:number,y:number,elevation:number}} placement
+   * @param {Object} [options]
+   * @returns {Array<{x:number,y:number,elevation:number,snapped:boolean}>}
+   */
+  static computeMoveWaypoints(tokenDoc, placement, { fromRoom = null, viaHallway = null, toRoom = null, scene = canvas?.scene } = {}) {
+    const doc = tokenDoc?.document || tokenDoc;
+    const activeScene = scene || canvas?.scene;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const elev = placement.elevation ?? doc?.elevation ?? 0;
+    const wPx = (doc?.width || 1) * gridSize;
+    const hPx = (doc?.height || 1) * gridSize;
+
+    const rawWaypoints = [];
+    const curPt = { x: (doc?.x ?? 0) + wPx / 2, y: (doc?.y ?? 0) + hPx / 2 };
+
+    if (fromRoom && toRoom && fromRoom !== toRoom) {
+      if (viaHallway) {
+        const p1 = this.#findPortalBetween(fromRoom, viaHallway, curPt, elev, activeScene);
+        const hallEntry = p1 ? this.#snapPointInsideRoom(p1, viaHallway, elev, activeScene) : null;
+        if (p1) {
+          rawWaypoints.push(this.#snapPointInsideRoom(p1, fromRoom, elev, activeScene));
+          rawWaypoints.push(hallEntry);
+        }
+        const hallRef = p1 || curPt;
+        const p2 = this.#findPortalBetween(viaHallway, toRoom, hallRef, elev, activeScene);
+        if (p2) {
+          const hallExit = this.#snapPointInsideRoom(p2, viaHallway, elev, activeScene);
+          const corner = this.#findClearCornerInHallway(
+            hallEntry || { x: doc?.x ?? 0, y: doc?.y ?? 0 },
+            hallExit,
+            viaHallway,
+            elev,
+            activeScene
+          );
+          if (corner) rawWaypoints.push(corner);
+          rawWaypoints.push(hallExit);
+          rawWaypoints.push(this.#snapPointInsideRoom(p2, toRoom, elev, activeScene));
+        }
+      } else {
+        const p1 = this.#findPortalBetween(fromRoom, toRoom, curPt, elev, activeScene);
+        if (p1) {
+          rawWaypoints.push(this.#snapPointInsideRoom(p1, fromRoom, elev, activeScene));
+          rawWaypoints.push(this.#snapPointInsideRoom(p1, toRoom, elev, activeScene));
+        }
+      }
+    }
+
+    rawWaypoints.push({ x: placement.x, y: placement.y, elevation: elev, snapped: true });
+
+    const deduped = [];
+    for (const wp of rawWaypoints) {
+      const prev = deduped[deduped.length - 1];
+      if (!prev && wp.x === doc?.x && wp.y === doc?.y) continue;
+      if (prev && prev.x === wp.x && prev.y === wp.y) continue;
+      deduped.push(wp);
+    }
+
+    if (deduped.length === 0) {
+      deduped.push({ x: placement.x, y: placement.y, elevation: elev, snapped: true });
+    }
+    return deduped;
+  }
+
+  /**
+   * Moves a single token using V14 unconstrained doorway-guided movement (same floor) or direct
+   * teleport (cross-floor), and enforces exact target coordinates afterward so walls/doors never trap it.
+   * @param {TokenDocument|Token} tokenDoc
+   * @param {{x:number,y:number,elevation:number,level?:string}} placement
+   * @param {Object} [options]
+   * @returns {Promise<boolean>}
+   */
+  static async executeTokenMove(tokenDoc, placement, { fromRoom = null, viaHallway = null, toRoom = null, scene = canvas?.scene } = {}) {
+    const doc = tokenDoc?.document || tokenDoc;
+    if (!doc || !placement) return false;
+
+    const targetElev = placement.elevation ?? doc.elevation ?? 0;
+    const targetLevel = placement.level;
+    const isCrossFloor = (doc.elevation ?? 0) !== targetElev || (targetLevel && doc.level !== targetLevel);
+
+    if (isCrossFloor) {
+      await doc.update(placement, { teleport: true, animate: false });
+      return true;
+    }
+
+    const waypoints = this.computeMoveWaypoints(doc, placement, {
+      fromRoom,
+      viaHallway,
+      toRoom,
+      scene
+    });
+
+    if (typeof doc.move === 'function') {
+      try {
+        await doc.move(waypoints, {
+          showRuler: false,
+          constrainOptions: { ignoreWalls: true, ignoreCost: true }
+        });
+      } catch (err) {
+        console.debug(`${HINTZ_MANOR.TITLE} | TokenDocument.move warning (${doc.name}):`, err);
+      }
+    }
+
+    const arrived =
+      Math.abs((doc.x ?? 0) - placement.x) <= 1 &&
+      Math.abs((doc.y ?? 0) - placement.y) <= 1 &&
+      (doc.elevation ?? 0) === targetElev;
+
+    if (!arrived) {
+      await doc.update(placement, { teleport: true, animate: false });
+    }
+    return true;
+  }
+
+  /**
    * Moves a single token into an unoccupied grid cell inside target roomName, updating elevation & level.
    * @param {TokenDocument|Token} tokenDoc
    * @param {string} roomName
@@ -1595,6 +2006,7 @@ export class Engine {
     const scene = doc?.parent || canvas?.scene;
     if (!doc || !scene) return false;
 
+    const fromRoom = this.getRoomAt(doc);
     const occupied = reservedCells || new Set();
     if (!reservedCells) {
       for (const t of Array.from(scene.tokens || [])) {
@@ -1607,8 +2019,11 @@ export class Engine {
     const placement = this.findOpenCellInRoom(doc, roomName, occupied, scene);
     if (!placement) return false;
 
-    await doc.update(placement);
-    return true;
+    return this.executeTokenMove(doc, placement, {
+      fromRoom,
+      toRoom: roomName,
+      scene
+    });
   }
 
   /**
@@ -1662,7 +2077,6 @@ export class Engine {
         }
       }
 
-      const tokenUpdates = [];
       const results = [];
 
       for (const token of movingTokens) {
@@ -1673,7 +2087,6 @@ export class Engine {
         if (targetRoom !== fromRoom) {
           const cell = this.findOpenCellInRoom(token.document, targetRoom, reservedCells, canvas.scene);
           if (cell) {
-            tokenUpdates.push({ _id: token.id, ...cell });
             results.push({
               token,
               npcId: this.getNpcIdForToken(token),
@@ -1681,6 +2094,7 @@ export class Engine {
               toRoom: targetRoom,
               viaHallway: plan.viaHallway,
               pathReason: plan.pathReason,
+              placement: cell,
               moved: true
             });
             continue;
@@ -1695,14 +2109,25 @@ export class Engine {
           toRoom: fromRoom,
           viaHallway: null,
           pathReason: plan.pathReason,
+          placement: null,
           moved: false
         });
       }
 
-      if (tokenUpdates.length > 0) {
+      const movingResults = results.filter(r => r.moved && r.placement);
+      if (movingResults.length > 0) {
         this._suppressTokenHook = true;
         try {
-          await canvas.scene.updateEmbeddedDocuments('Token', tokenUpdates);
+          await Promise.all(
+            movingResults.map(res =>
+              this.executeTokenMove(res.token.document, res.placement, {
+                fromRoom: res.fromRoom,
+                viaHallway: res.viaHallway,
+                toRoom: res.toRoom,
+                scene: canvas.scene
+              })
+            )
+          );
         } finally {
           this._suppressTokenHook = false;
         }
@@ -1776,7 +2201,7 @@ export class Engine {
       return {
         executed: true,
         round: nextRound,
-        movedCount: tokenUpdates.length,
+        movedCount: movingResults.length,
         results,
         murderSolution
       };
