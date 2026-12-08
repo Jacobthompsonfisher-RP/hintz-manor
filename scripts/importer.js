@@ -422,7 +422,12 @@ export class Importer {
       }
     }
 
-    // 5. Rescue any active NPC tokens currently stranded inside voids, pillars, or outside valid floor spaces
+    // 5. Sync scene tokens with the GM's Active Cast selection & backfill token npcId flags
+    if (await this.syncActiveCastTokens(scene, null, { notify: false })) {
+      changed = true;
+    }
+
+    // 6. Rescue any active NPC tokens currently stranded inside voids, pillars, or outside valid floor spaces
     const gridSize = scene.grid?.size || 100;
     const allTokens = Array.from(scene.tokens || []);
     const tokenFields = foundry.documents?.BaseToken?.schema?.fields || {};
@@ -436,7 +441,9 @@ export class Importer {
     for (const tokenDoc of allTokens) {
       if (tokenDoc.hidden) continue;
       const npcId =
+        tokenDoc.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
         tokenDoc.actor?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
+        game.actors?.get?.(tokenDoc.actorId)?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
         NPC_ROSTER.find(n => n.name === tokenDoc.name)?.id;
       if (!npcId) continue;
 
@@ -843,13 +850,79 @@ export class Importer {
   }
 
   /**
+   * Synchronizes tokens on the Manor scene with the active cast: deletes inactive roster tokens,
+   * backfills token-level npcId flags so visual edits cannot detach identity, and spawns missing active tokens.
+   * @param {Scene} [scene=canvas?.scene]
+   * @param {string[]|null} [activeNpcIds=null]
+   * @param {Object} [options]
+   * @param {boolean} [options.notify=false]
+   * @returns {Promise<boolean>}
+   */
+  static async syncActiveCastTokens(scene = canvas?.scene, activeNpcIds = null, { notify = false } = {}) {
+    if (!game.user?.isGM || !scene) return false;
+
+    let resolvedIds = activeNpcIds;
+    if (!Array.isArray(resolvedIds)) {
+      const caseJournal = game.journal?.find(
+        j => j.name === HINTZ_MANOR.GM_CASE_JOURNAL_NAME || j.getFlag?.(HINTZ_MANOR.ID, 'isCaseFile') === true
+      );
+      resolvedIds = caseJournal?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.CASE_DATA)?.activeNpcIds ?? null;
+    }
+
+    const allowedSet = Array.isArray(resolvedIds) && resolvedIds.length > 0
+      ? new Set(['lord-hintz', ...resolvedIds])
+      : null;
+
+    const toDeleteIds = [];
+    const flagBackfills = [];
+
+    for (const t of Array.from(scene.tokens || [])) {
+      const tokenFlag = t.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID);
+      const npcId =
+        tokenFlag ||
+        t.actor?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
+        game.actors?.get?.(t.actorId)?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
+        NPC_ROSTER.find(n => n.name === t.name)?.id;
+
+      if (!npcId) continue;
+
+      if (allowedSet && !allowedSet.has(npcId)) {
+        toDeleteIds.push(t.id);
+      } else if (!tokenFlag) {
+        flagBackfills.push({
+          _id: t.id,
+          [`flags.${HINTZ_MANOR.ID}.${HINTZ_MANOR.FLAGS.NPC_ID}`]: npcId
+        });
+      }
+    }
+
+    let modified = false;
+    if (toDeleteIds.length > 0) {
+      await scene.deleteEmbeddedDocuments('Token', toDeleteIds);
+      modified = true;
+    }
+    if (flagBackfills.length > 0) {
+      await scene.updateEmbeddedDocuments('Token', flagBackfills);
+      modified = true;
+    }
+    if (allowedSet) {
+      const created = await this.spawnNPCTokens(scene, Array.from(allowedSet), { notify });
+      if (created.length > 0) modified = true;
+    }
+
+    return modified;
+  }
+
+  /**
    * Spawns Lord Hintz plus any selected active NPCs into their starting rooms on the target scene,
    * accounting for scene padding offset (sceneX, sceneY) and starting floor elevation/level.
    * @param {Scene} [scene=canvas.scene]
    * @param {string[]|null} [activeNpcIds=null]
+   * @param {Object} [options]
+   * @param {boolean} [options.notify=true]
    * @returns {Promise<TokenDocument[]>}
    */
-  static async spawnNPCTokens(scene = canvas?.scene, activeNpcIds = null) {
+  static async spawnNPCTokens(scene = canvas?.scene, activeNpcIds = null, { notify = true } = {}) {
     if (!game.user.isGM || !scene) return [];
 
     const actors = await this.importAllActors();
@@ -874,7 +947,10 @@ export class Importer {
       if (!actor) continue;
 
       const alreadyPlaced = scene.tokens?.some(
-        t => t.actorId === actor.id || t.name === npc.name
+        t =>
+          t.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) === npc.id ||
+          t.actorId === actor.id ||
+          t.name === npc.name
       );
       if (alreadyPlaced) continue;
 
@@ -895,7 +971,12 @@ export class Importer {
         y: cell.y,
         elevation: floorSpec.bottom,
         texture: { src: actor.img || npc.avatar || 'icons/svg/mystery-man.svg' },
-        sight: { enabled: true }
+        sight: { enabled: true },
+        flags: {
+          [HINTZ_MANOR.ID]: {
+            [HINTZ_MANOR.FLAGS.NPC_ID]: npc.id
+          }
+        }
       };
 
       if ('level' in tokenFields && levelDoc) {
@@ -906,12 +987,16 @@ export class Importer {
     }
 
     if (toSpawn.length === 0) {
-      ui.notifications.info(`${HINTZ_MANOR.TITLE}: Selected NPC tokens are already placed on "${scene.name}".`);
+      if (notify) {
+        ui.notifications.info(`${HINTZ_MANOR.TITLE}: Selected NPC tokens are already placed on "${scene.name}".`);
+      }
       return [];
     }
 
     const created = await scene.createEmbeddedDocuments('Token', toSpawn);
-    ui.notifications.info(`${HINTZ_MANOR.TITLE}: Spawned ${created.length} NPC tokens into their starting rooms.`);
+    if (notify) {
+      ui.notifications.info(`${HINTZ_MANOR.TITLE}: Spawned ${created.length} NPC tokens into their starting rooms.`);
+    }
     return created;
   }
 

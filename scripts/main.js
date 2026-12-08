@@ -163,9 +163,10 @@ Hooks.on('updateCombat', async (combat, updateData) => {
     if (autoRun) {
       const batchResult = await Engine.executeNPCRound({ roundNumber: combat.round, source: 'combat' });
       if (batchResult?.executed) {
-        ui.notifications.info(
-          `🎭 Manor Phase (Round ${batchResult.round}): ${batchResult.movedCount} NPC(s) moved.`
-        );
+        const detail = batchResult.lingeredCount > 0
+          ? `${batchResult.movedCount}/${batchResult.totalActiveCount} active NPC(s) moved (${batchResult.lingeredCount} lingered)`
+          : `Moved all ${batchResult.movedCount} active NPC(s)`;
+        ui.notifications.info(`🎭 Manor Phase (Round ${batchResult.round}): ${detail}.`);
         AppManager.refreshOpen();
         return;
       }

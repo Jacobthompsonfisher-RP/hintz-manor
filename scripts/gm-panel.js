@@ -244,7 +244,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       await existingScene.view();
       await Importer.cleanupLegacySurfaceAndFog(existingScene);
       await Importer.preExploreSceneFog(existingScene, { pulseLights: true });
-      await Importer.spawnNPCTokens(existingScene, activeIds);
+      await Importer.syncActiveCastTokens(existingScene, activeIds, { notify: false });
     }
 
     await Engine.startMystery({ activeNpcIds: activeIds, preserveCustomItems: true });
@@ -287,7 +287,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       return;
     }
     const gmState = await Engine.getGMState();
-    await Importer.spawnNPCTokens(canvas.scene, gmState.activeNpcIds);
+    await Importer.syncActiveCastTokens(canvas.scene, gmState.activeNpcIds, { notify: true });
     this.render();
   }
 
@@ -310,7 +310,10 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       ui.notifications.warn(`${HINTZ_MANOR.TITLE}: Start a mystery round before advancing NPC movement.`);
       return;
     }
-    ui.notifications.info(`🎭 Manor Phase (Round ${res.round}): Moved ${res.movedCount} active NPC(s).`);
+    const detail = res.lingeredCount > 0
+      ? `${res.movedCount}/${res.totalActiveCount} active NPC(s) moved (${res.lingeredCount} lingered)`
+      : `Moved all ${res.movedCount} active NPC(s)`;
+    ui.notifications.info(`🎭 Manor Phase (Round ${res.round}): ${detail}.`);
     this.render();
   }
 
