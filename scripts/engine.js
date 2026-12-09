@@ -319,20 +319,30 @@ export class Engine {
   }
 
   /**
+   * Returns all embedded TokenDocuments across all 4 levels of the scene.
+   * In Foundry V14 multi-level scenes, canvas.tokens.placeables only lists tokens on the active viewed level,
+   * whereas scene.tokens always contains all tokens across Basement, 1F, 2F, and Roof.
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {TokenDocument[]}
+   */
+  static getSceneTokenDocs(scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    if (activeScene?.tokens) {
+      return Array.from(activeScene.tokens).map(t => t?.document || t);
+    }
+    return (canvas?.tokens?.placeables || []).map(t => t?.document || t);
+  }
+
+  /**
    * Snapshots every non-hidden token's settled Manor Space for round-to-round co-travel tracking.
    * @param {Scene} [scene=canvas?.scene]
    * @returns {Object<string, string>}
    */
   static #captureSceneTokenRooms(scene = canvas?.scene) {
     const rooms = {};
-    const list =
-      canvas?.ready && canvas.scene?.id === scene?.id
-        ? (canvas.tokens?.placeables || [])
-        : Array.from(scene?.tokens || []);
-    for (const t of list) {
-      const doc = t?.document || t;
+    for (const doc of this.getSceneTokenDocs(scene)) {
       if (!doc || doc.hidden) continue;
-      rooms[doc.id] = this.getRoomAt(t);
+      rooms[doc.id] = this.getRoomAt(doc, scene);
     }
     return rooms;
   }
@@ -550,16 +560,18 @@ export class Engine {
   // --- ROOM, FLOOR & MULTI-LEVEL SIGHTLINE RESOLUTION ---
 
   /**
-   * Determines which named Manor Space a token or coordinate occupies.
+   * Determines which named Manor Space a token or coordinate occupies across all 4 floors.
    * Ignores utility "... Floor Surface" regions and resolves weapon-eligible rooms before transit halls.
    * @param {TokenDocument|Token|{x:number,y:number,elevation?:number}} target
+   * @param {Scene} [scene=canvas?.scene]
    * @returns {string}
    */
-  static getRoomAt(target) {
-    if (!canvas?.ready || !target) return 'Unknown';
+  static getRoomAt(target, scene = canvas?.scene) {
+    const doc = target?.document || target;
+    const activeScene = scene || doc?.parent || canvas?.scene;
+    if (!target || (!activeScene && !canvas?.ready)) return 'Unknown';
 
-    const doc = target.document || target;
-    const gridSize = canvas.grid?.size || 100;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
     const elevation = doc.elevation ?? 0;
 
     // Always prefer authoritative TokenDocument coordinates over PIXI sprite center,
@@ -580,23 +592,38 @@ export class Engine {
     const isSurfaceRegion = (name) => !name || name.toLowerCase().startsWith('unnamed') || name.endsWith('Floor Surface');
     const isEligible = (name) => Boolean(MANOR_SPACES.find(s => s.name === name)?.weaponEligible);
 
-    // 1. Test Scene Regions filtered to matching floor elevation at authoritative coordinates
-    if (canvas.regions?.placeables) {
+    // 1. Test Scene Regions across all levels filtered to matching floor elevation
+    const regionEntries = activeScene?.regions
+      ? Array.from(activeScene.regions)
+      : (canvas?.regions?.placeables || []);
+    if (regionEntries.length > 0) {
       const hits = [];
-      for (const region of canvas.regions.placeables) {
-        const regionName = (region.document?.name || region.name || '').trim();
+      for (const region of regionEntries) {
+        const rDoc = region?.document || region;
+        const regionName = (rDoc?.name || region?.name || '').trim();
         if (isSurfaceRegion(regionName)) continue;
 
-        const rDoc = region.document;
         if (rDoc?.elevation && typeof rDoc.elevation.bottom === 'number' && typeof rDoc.elevation.top === 'number') {
           if (elevation < rDoc.elevation.bottom || elevation >= rDoc.elevation.top) continue;
         }
 
         let inside = false;
-        try {
-          inside = region.testPoint(point);
-        } catch {
-          inside = region.testPoint({ x: point.x, y: point.y });
+        if (typeof region.testPoint === 'function') {
+          try {
+            inside = region.testPoint(point);
+          } catch {
+            inside = region.testPoint({ x: point.x, y: point.y });
+          }
+        } else {
+          inside = Array.from(rDoc?.shapes || []).some(
+            s =>
+              typeof s.x === 'number' &&
+              typeof s.width === 'number' &&
+              point.x >= s.x &&
+              point.x < s.x + s.width &&
+              point.y >= s.y &&
+              point.y < s.y + s.height
+          );
         }
         if (inside) hits.push(regionName);
       }
@@ -606,7 +633,7 @@ export class Engine {
     }
 
     // 2. Coordinate check against MANOR_SPACES + scene padding offset
-    const { ox, oy } = Importer.getSceneOriginOffset(canvas.scene);
+    const { ox, oy } = Importer.getSceneOriginOffset(activeScene);
     const localX = point.x - ox;
     const localY = point.y - oy;
     const matchingFloor = MANOR_FLOORS.find(f => elevation >= f.bottom && elevation < f.top)?.key;
@@ -644,30 +671,36 @@ export class Engine {
   }
 
   /**
-   * Lists all active non-dead tokens currently occupying a specific named room.
+   * Lists all active non-dead tokens currently occupying a specific named room across all 4 levels.
    * @param {string} roomName
    * @param {string|null} [excludeTokenId=null]
-   * @returns {Token[]}
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {TokenDocument[]}
    */
-  static getTokensInRoom(roomName, excludeTokenId = null) {
-    if (!canvas?.ready || !roomName) return [];
-    return canvas.tokens.placeables.filter(t => {
-      if (excludeTokenId && t.id === excludeTokenId) return false;
-      if (t.document.hidden) return false;
-      return this.getRoomAt(t) === roomName;
+  static getTokensInRoom(roomName, excludeTokenId = null, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    if (!roomName || (!activeScene && !canvas?.ready)) return [];
+    return this.getSceneTokenDocs(activeScene).filter(doc => {
+      if (excludeTokenId && doc.id === excludeTokenId) return false;
+      if (doc.hidden) return false;
+      return this.getRoomAt(doc, activeScene) === roomName;
     });
   }
 
   /**
    * Checks whether a wall segment on the scene blocks sight along p1 -> p2 at a given elevation.
    */
-  static #isBlockedByWallsAtElevation(p1, p2, targetElev) {
-    if (!canvas?.walls?.placeables) return false;
+  static #isBlockedByWallsAtElevation(p1, p2, targetElev, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
     const intersects = foundry?.utils?.lineSegmentIntersects;
     if (!intersects) return false;
 
-    for (const wall of canvas.walls.placeables) {
-      const wDoc = wall.document;
+    const wallDocs = activeScene?.walls
+      ? Array.from(activeScene.walls).map(w => w?.document || w)
+      : (canvas?.walls?.placeables || []).map(w => w?.document || w);
+    if (wallDocs.length === 0) return false;
+
+    for (const wDoc of wallDocs) {
       if (!wDoc || wDoc.sight === 0) continue; // windows & invisible parapets allow unconstrained sight
       if (wDoc.door && wDoc.ds === (CONST?.WALL_DOOR_STATES?.OPEN ?? 1)) continue;
 
@@ -675,7 +708,8 @@ export class Engine {
         if (targetElev < wDoc.elevation.bottom || targetElev >= wDoc.elevation.top) continue;
       }
 
-      const [x1, y1, x2, y2] = wDoc.c;
+      const [x1, y1, x2, y2] = wDoc.c || [];
+      if (x1 === undefined) continue;
       if (intersects(p1, p2, { x: x1, y: y1 }, { x: x2, y: y2 })) {
         return true;
       }
@@ -684,59 +718,63 @@ export class Engine {
   }
 
   /**
-   * Computes all visible tokens seen by sourceTokenOrDoc, handling same-floor walls, doors,
-   * windows, 1F terrain foliage, Library 2F<->1F mezzanine, Landing<->Central Hall atrium,
+   * Computes all visible tokens seen by sourceTokenOrDoc across all 4 levels, handling same-floor walls,
+   * doors, windows, 1F terrain foliage, Library 2F<->1F mezzanine, Landing<->Central Hall atrium,
    * and 2F/Roof looking down into the Garden (blocked SE of the trees by canopy walls).
    * @param {TokenDocument|Token} sourceTokenOrDoc
-   * @returns {Token[]}
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {TokenDocument[]}
    */
-  static getVisibleTokensFor(sourceTokenOrDoc) {
-    if (!canvas?.ready || !sourceTokenOrDoc) return [];
+  static getVisibleTokensFor(sourceTokenOrDoc, scene = canvas?.scene) {
+    const sourceDoc = sourceTokenOrDoc?.document || sourceTokenOrDoc;
+    const activeScene = scene || sourceDoc?.parent || canvas?.scene;
+    if (!sourceDoc || (!activeScene && !canvas?.ready)) return [];
 
-    const sourceToken = sourceTokenOrDoc.object || canvas.tokens.get(sourceTokenOrDoc.id) || sourceTokenOrDoc;
-    const sourceDoc = sourceToken.document || sourceTokenOrDoc;
-    const gridSize = canvas.grid?.size || 100;
-    const sourceCenter = sourceToken.center || {
-      x: sourceDoc.x + ((sourceDoc.width || 1) * gridSize) / 2,
-      y: sourceDoc.y + ((sourceDoc.height || 1) * gridSize) / 2
-    };
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const sourceCenter =
+      typeof sourceDoc.x === 'number' && typeof sourceDoc.y === 'number'
+        ? {
+            x: sourceDoc.x + ((sourceDoc.width || 1) * gridSize) / 2,
+            y: sourceDoc.y + ((sourceDoc.height || 1) * gridSize) / 2
+          }
+        : sourceTokenOrDoc.center || { x: 0, y: 0 };
     const sourceElev = sourceDoc.elevation ?? 0;
-    const sourceRoom = this.getRoomAt(sourceToken);
+    const sourceRoom = this.getRoomAt(sourceDoc, activeScene);
     const visible = [];
 
-    for (const other of canvas.tokens.placeables) {
-      if (other.id === sourceDoc.id || other.document.hidden) continue;
+    for (const oDoc of this.getSceneTokenDocs(activeScene)) {
+      if (oDoc.id === sourceDoc.id || oDoc.hidden) continue;
 
-      const oDoc = other.document || other;
-      const targetCenter = oDoc && typeof oDoc.x === 'number'
-        ? {
-            x: oDoc.x + ((oDoc.width || 1) * gridSize) / 2,
-            y: oDoc.y + ((oDoc.height || 1) * gridSize) / 2
-          }
-        : other.center;
-      const otherElev = oDoc?.elevation ?? 0;
-      const otherRoom = this.getRoomAt(other);
+      const targetCenter =
+        typeof oDoc.x === 'number' && typeof oDoc.y === 'number'
+          ? {
+              x: oDoc.x + ((oDoc.width || 1) * gridSize) / 2,
+              y: oDoc.y + ((oDoc.height || 1) * gridSize) / 2
+            }
+          : { x: 0, y: 0 };
+      const otherElev = oDoc.elevation ?? 0;
+      const otherRoom = this.getRoomAt(oDoc, activeScene);
 
       // Same floor sightline check
       if (Math.abs(otherElev - sourceElev) < 10) {
-        const blocked = this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, sourceElev);
-        if (!blocked) visible.push(other);
+        const blocked = this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, sourceElev, activeScene);
+        if (!blocked) visible.push(oDoc);
         continue;
       }
 
       // Cross-level sightline rules matching the Manor architectural openings:
       // 1. Library 2F <-> Library 1F (spiral staircase mezzanine opening)
       if ((sourceRoom === 'Library 2F' && otherRoom === 'Library 1F') || (sourceRoom === 'Library 1F' && otherRoom === 'Library 2F')) {
-        if (!this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, Math.max(sourceElev, otherElev))) {
-          visible.push(other);
+        if (!this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, Math.max(sourceElev, otherElev), activeScene)) {
+          visible.push(oDoc);
         }
         continue;
       }
 
       // 2. Landing (2F) <-> Central Hall 1F (open central atrium)
       if ((sourceRoom === 'Landing' && otherRoom === 'Central Hall 1F') || (sourceRoom === 'Central Hall 1F' && otherRoom === 'Landing')) {
-        if (!this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, 10)) {
-          visible.push(other);
+        if (!this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, 10, activeScene)) {
+          visible.push(oDoc);
         }
         continue;
       }
@@ -744,16 +782,16 @@ export class Engine {
       // 3. Upper floors (2F at elev 10, Roof at elev 20) looking down into 1F Garden (elev 0)
       if (sourceElev >= 10 && otherRoom === 'Garden') {
         // Blocked by upper-floor solid interior/exterior walls AND elevated canopy segments
-        if (!this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, sourceElev)) {
-          visible.push(other);
+        if (!this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, sourceElev, activeScene)) {
+          visible.push(oDoc);
         }
         continue;
       }
 
       // 4. 1F Garden looking up onto Roof (elev 20)
       if (sourceRoom === 'Garden' && otherElev >= 20) {
-        if (!this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, otherElev)) {
-          visible.push(other);
+        if (!this.#isBlockedByWallsAtElevation(sourceCenter, targetCenter, otherElev, activeScene)) {
+          visible.push(oDoc);
         }
       }
     }
@@ -762,18 +800,18 @@ export class Engine {
   }
 
   /**
-   * Resolves a placeable Token matching an NPC roster ID or name.
+   * Resolves a TokenDocument matching an NPC roster ID or name across all 4 levels.
    * @param {string|null} npcId
    * @param {string|null} [npcName=null]
-   * @returns {Token|undefined}
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {TokenDocument|undefined}
    */
-  static findTokenForNPC(npcId, npcName = null) {
-    if (!canvas?.tokens?.placeables) return undefined;
-    return canvas.tokens.placeables.find(
-      t =>
-        (npcId && this.getNpcIdForToken(t) === npcId) ||
-        (npcName && t.name === npcName) ||
-        (npcId && t.id === npcId)
+  static findTokenForNPC(npcId, npcName = null, scene = canvas?.scene) {
+    return this.getSceneTokenDocs(scene).find(
+      doc =>
+        (npcId && this.getNpcIdForToken(doc) === npcId) ||
+        (npcName && doc.name === npcName) ||
+        (npcId && doc.id === npcId)
     );
   }
 
@@ -978,21 +1016,21 @@ export class Engine {
     const spaceLookup = new Map(MANOR_SPACES.map(s => [s.name, s]));
     const adjMap = this.buildAdjacencyMap();
 
-      // 1. Track solo unseen visits in weapon-eligible rooms for active non-Hintz NPCs
+      // 1. Track solo unseen visits in weapon-eligible rooms for active non-Hintz NPCs across all 4 levels
       gmState.soloVisits = gmState.soloVisits || [];
-      for (const token of canvas.tokens.placeables) {
-        if (token.document.hidden || this.isPlayerToken(token)) continue;
-        const npcId = this.getNpcIdForToken(token);
+      for (const doc of this.getSceneTokenDocs(canvas.scene)) {
+        if (doc.hidden || this.isPlayerToken(doc)) continue;
+        const npcId = this.getNpcIdForToken(doc);
         if (!npcId || npcId === 'lord-hintz') continue;
         if (activeSet.size > 0 && !activeSet.has(npcId)) continue;
 
-        const room = this.getRoomAt(token);
+        const room = this.getRoomAt(doc);
         if (!spaceLookup.get(room)?.weaponEligible) continue;
 
-        const coOccupants = this.getTokensInRoom(room, token.id);
+        const coOccupants = this.getTokensInRoom(room, doc.id);
         if (coOccupants.length > 0) continue;
 
-        const seen = this.getVisibleTokensFor(token);
+        const seen = this.getVisibleTokensFor(doc);
         if (seen.length > 0) continue;
 
         const alreadyLogged = gmState.soloVisits.some(
@@ -1001,7 +1039,7 @@ export class Engine {
         if (!alreadyLogged) {
           gmState.soloVisits.push({
             npcId,
-            npcName: token.name,
+            npcName: doc.name,
             room,
             round,
             timestamp: Date.now()
@@ -1012,13 +1050,14 @@ export class Engine {
       // 2. PRE_MURDER: Evaluate emergent murder opportunity
       if (phase === HINTZ_MANOR.PHASES.PRE_MURDER) {
         const hintzToken = this.findTokenForNPC('lord-hintz', 'Lord Reginald Hintz');
-        if (hintzToken && !hintzToken.document.hidden) {
-          const hintzRoom = this.getRoomAt(hintzToken);
+        const hintzDoc = hintzToken?.document || hintzToken;
+        if (hintzDoc && !hintzDoc.hidden) {
+          const hintzRoom = this.getRoomAt(hintzDoc);
           if (hintzRoom !== 'Corridor' && hintzRoom !== 'Unknown') {
-            const roomOccupants = this.getTokensInRoom(hintzRoom, hintzToken.id).filter(
+            const roomOccupants = this.getTokensInRoom(hintzRoom, hintzDoc.id).filter(
               t => !this.isPlayerToken(t)
             );
-            const allInRoom = this.getTokensInRoom(hintzRoom, hintzToken.id);
+            const allInRoom = this.getTokensInRoom(hintzRoom, hintzDoc.id);
 
             // Must be exactly 1 non-player active NPC alone in the room with Hintz (no other PCs or NPCs)
             if (allInRoom.length === 1 && roomOccupants.length === 1) {
@@ -1030,15 +1069,15 @@ export class Engine {
                 // Sightline check: 0 third-party witnesses see candidate or Hintz
                 const sightWitnesses = new Set([
                   ...this.getVisibleTokensFor(candidateToken).map(t => t.id),
-                  ...this.getVisibleTokensFor(hintzToken).map(t => t.id)
+                  ...this.getVisibleTokensFor(hintzDoc).map(t => t.id)
                 ]);
                 sightWitnesses.delete(candidateToken.id);
-                sightWitnesses.delete(hintzToken.id);
+                sightWitnesses.delete(hintzDoc.id);
 
                 // Adjoining doorway ("peek out doorway") check: no third-party living token in immediately adjoining spaces
                 const adjoiningSpaces = adjMap.get(hintzRoom) || new Set();
-                const nearbyTokens = canvas.tokens.placeables.filter(t => {
-                  if (t.id === candidateToken.id || t.id === hintzToken.id || t.document.hidden) return false;
+                const nearbyTokens = this.getSceneTokenDocs(canvas.scene).filter(t => {
+                  if (t.id === candidateToken.id || t.id === hintzDoc.id || t.hidden) return false;
                   return adjoiningSpaces.has(this.getRoomAt(t));
                 });
 
@@ -1069,7 +1108,7 @@ export class Engine {
                       killerId: candidateId,
                       killerName: candidateToken.name,
                       victimId: 'lord-hintz',
-                      victimName: hintzToken.name,
+                      victimName: hintzDoc.name,
                       weapon: chosen.item.name,
                       originRoom: chosen.room,
                       murderRoom: hintzRoom,
@@ -1086,7 +1125,8 @@ export class Engine {
                     await this.saveGMState(gmState);
 
                     try {
-                      await hintzToken.actor?.toggleStatusEffect('dead', { active: true, overlay: true });
+                      const hintzActor = hintzDoc.actor || game.actors?.get?.(hintzDoc.actorId);
+                      await hintzActor?.toggleStatusEffect?.('dead', { active: true, overlay: true });
                     } catch (err) {
                       console.warn(`${HINTZ_MANOR.TITLE} | Could not toggle dead overlay:`, err);
                     }
@@ -1114,13 +1154,14 @@ export class Engine {
         !gmState.solution.hiddenRoom
       ) {
         const sol = gmState.solution;
-        if (round > sol.murderRound || this.getRoomAt(this.findTokenForNPC(sol.killerId, sol.killerName)) !== sol.murderRoom) {
-          const killerToken = this.findTokenForNPC(sol.killerId, sol.killerName);
-          if (killerToken && !killerToken.document.hidden) {
-            const room = this.getRoomAt(killerToken);
+        const killerToken = this.findTokenForNPC(sol.killerId, sol.killerName);
+        const killerDoc = killerToken?.document || killerToken;
+        if (round > sol.murderRound || (killerDoc && this.getRoomAt(killerDoc) !== sol.murderRoom)) {
+          if (killerDoc && !killerDoc.hidden) {
+            const room = this.getRoomAt(killerDoc);
             if (room !== sol.murderRoom && spaceLookup.get(room)?.weaponEligible) {
-              const coOcc = this.getTokensInRoom(room, killerToken.id);
-              const seen = this.getVisibleTokensFor(killerToken);
+              const coOcc = this.getTokensInRoom(room, killerDoc.id);
+              const seen = this.getVisibleTokensFor(killerDoc);
               if (coOcc.length === 0 && seen.length === 0) {
                 sol.hiddenRoom = room;
                 sol.hiddenRound = round;
@@ -1492,7 +1533,7 @@ export class Engine {
     const doc = tokenDoc?.document || tokenDoc;
     const npcId = this.getNpcIdForToken(doc);
     const npc = NPC_ROSTER.find(n => n.id === npcId) || { id: npcId, name: doc?.name || 'NPC', category: 'Guest' };
-    const currentRoom = this.getRoomAt(doc);
+    const currentRoom = this.getRoomAt(doc, scene);
 
     // Dead victim never moves
     if (npcId === 'lord-hintz' && gmState?.solution) {
@@ -1563,7 +1604,7 @@ export class Engine {
     // Priority 1 (WEAPON_HIDING): Killer moves via legal move-rounds shortest path to nearest empty weapon-eligible room
     if (gmState?.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING && sol && !sol.hiddenRoom && npcId === sol.killerId) {
       const emptyTargets = MANOR_SPACES.filter(
-        s => s.weaponEligible && s.name !== sol.murderRoom && this.getTokensInRoom(s.name).length === 0
+        s => s.weaponEligible && s.name !== sol.murderRoom && this.getTokensInRoom(s.name, null, scene).length === 0
       );
       if (emptyTargets.length > 0) {
         let bestGoal = null;
@@ -1613,7 +1654,7 @@ export class Engine {
             if (r === goalRoom || r === sol.murderRoom) continue;
             const space = MANOR_SPACES.find(s => s.name === r);
             if (!space?.weaponEligible) continue;
-            if (this.getTokensInRoom(r, doc?.id).length > 0) continue;
+            if (this.getTokensInRoom(r, doc?.id, scene).length > 0) continue;
             const remainingMoves = pureRoundsMap.get(r) ?? Infinity;
             const detour = (1 + remainingMoves) - curMoves;
             if (detour <= maxDetour) {
@@ -1683,16 +1724,16 @@ export class Engine {
       const neutralCandidates = coCandidates.filter(p => this.getRelationship(npc.name, p.name, gmState) === null);
 
       const playerCandidates = [];
-      for (const pt of canvas?.tokens?.placeables || []) {
-        if (pt.document?.hidden || !this.isPlayerToken(pt)) continue;
-        const playerNowRoom = this.getRoomAt(pt);
+      for (const pt of this.getSceneTokenDocs(scene)) {
+        if (pt.hidden || !this.isPlayerToken(pt)) continue;
+        const playerNowRoom = this.getRoomAt(pt, scene);
         if (playerNowRoom === currentRoom || !optionByRoom.has(playerNowRoom)) continue;
         const sharedViaBaseline = baselineRooms[pt.id] === currentRoom;
         const sharedViaLog = turnLogs.some(
           l => l.round >= currentRound - 1 && l.tokenId === pt.id && l.room === currentRoom
         );
         if (!sharedViaBaseline && !sharedViaLog) continue;
-        if (this.getTokensInRoom(playerNowRoom, doc?.id).length >= 3) continue;
+        if (this.getTokensInRoom(playerNowRoom, doc?.id, scene).length >= 3) continue;
         playerCandidates.push({ latestRoom: playerNowRoom, name: pt.name || 'Investigator' });
       }
 
@@ -1737,7 +1778,7 @@ export class Engine {
 
         if (opt.room === currentRoom) {
           if (!TRANSIT_SPACES.includes(currentRoom)) {
-            const curOccupants = this.getTokensInRoom(currentRoom, doc?.id);
+            const curOccupants = this.getTokensInRoom(currentRoom, doc?.id, scene);
             if (curOccupants.some(t => this.isPlayerToken(t))) {
               w *= playerRoomMult;
             }
@@ -1750,7 +1791,7 @@ export class Engine {
             w *= 1.1;
           }
 
-          const occupants = this.getTokensInRoom(opt.room, doc?.id);
+          const occupants = this.getTokensInRoom(opt.room, doc?.id, scene);
           const hasPlayer = occupants.some(t => this.isPlayerToken(t));
           const hasAlly = occupants.some(
             t => !this.isPlayerToken(t) && this.getRelationship(npc.name, t.name, gmState) === 'ally'
@@ -2212,8 +2253,13 @@ export class Engine {
     const targetElev = placement.elevation ?? doc.elevation ?? 0;
     const targetLevel = placement.level;
     const isCrossFloor = (doc.elevation ?? 0) !== targetElev || (targetLevel && doc.level !== targetLevel);
+    const activeLevelId = canvas?.level?.id ?? canvas?.scene?.activeLevel?.id ?? null;
+    const hasRenderedObject = Boolean(doc.object && doc.object.visible !== false);
+    const isOnViewedLevel = activeLevelId
+      ? (!doc.level || doc.level === activeLevelId)
+      : (doc.object !== undefined ? hasRenderedObject : true);
 
-    if (isCrossFloor) {
+    if (isCrossFloor || !isOnViewedLevel) {
       await doc.update(placement, { teleport: true, animate: false });
       return true;
     }
@@ -2314,9 +2360,10 @@ export class Engine {
         : prevRound + 1;
 
       const activeSet = new Set(gmState.activeNpcIds || []);
-      const movingTokens = canvas.tokens.placeables.filter(t => {
-        if (t.document.hidden || this.isPlayerToken(t)) return false;
-        const npcId = this.getNpcIdForToken(t);
+      const allTokenDocs = this.getSceneTokenDocs(canvas.scene);
+      const movingTokens = allTokenDocs.filter(doc => {
+        if (doc.hidden || this.isPlayerToken(doc)) return false;
+        const npcId = this.getNpcIdForToken(doc);
         if (!npcId) return false;
         if (npcId === 'lord-hintz') return !gmState.solution;
         return activeSet.size === 0 || activeSet.has(npcId);
@@ -2324,24 +2371,25 @@ export class Engine {
 
       const movingIds = new Set(movingTokens.map(t => t.id));
       const reservedCells = new Set();
-      for (const t of canvas.tokens.placeables) {
-        if (!t.document.hidden && !movingIds.has(t.id)) {
-          reservedCells.add(`${t.document.x},${t.document.y},${t.document.elevation ?? 0}`);
+      for (const doc of allTokenDocs) {
+        if (!doc.hidden && !movingIds.has(doc.id)) {
+          reservedCells.add(`${doc.x},${doc.y},${doc.elevation ?? 0}`);
         }
       }
 
       const planned = [];
-      for (const token of movingTokens) {
-        const fromRoom = this.getRoomAt(token.document);
-        const plan = await this.planNPCMovement(token.document, gmState, canvas.scene, { currentRound: nextRound });
+      for (const tokenDoc of movingTokens) {
+        const doc = tokenDoc.document || tokenDoc;
+        const fromRoom = this.getRoomAt(doc);
+        const plan = await this.planNPCMovement(doc, gmState, canvas.scene, { currentRound: nextRound });
         const targetRoom = plan.suggestedRoom || fromRoom;
-        planned.push({ token, fromRoom, plan, targetRoom });
+        planned.push({ token: doc, fromRoom, plan, targetRoom });
       }
 
       // Reserve staying tokens' cells BEFORE assigning cells to moving tokens to prevent stacking
       for (const entry of planned) {
         if (entry.targetRoom === entry.fromRoom) {
-          const doc = entry.token.document;
+          const doc = entry.token.document || entry.token;
           reservedCells.add(`${doc.x},${doc.y},${doc.elevation ?? 0}`);
         }
       }
@@ -2349,9 +2397,10 @@ export class Engine {
       const results = [];
       for (const entry of planned) {
         const { token, fromRoom, plan, targetRoom } = entry;
+        const doc = token.document || token;
         if (targetRoom !== fromRoom) {
           const cell = this.findOpenCellInRoom(
-            token.document,
+            doc,
             targetRoom,
             reservedCells,
             canvas.scene,
@@ -2362,8 +2411,8 @@ export class Engine {
               gmState.solution.killerDetourUsed = true;
             }
             results.push({
-              token,
-              npcId: this.getNpcIdForToken(token),
+              token: doc,
+              npcId: this.getNpcIdForToken(doc),
               fromRoom,
               toRoom: targetRoom,
               viaHallway: plan.viaHallway,
@@ -2375,10 +2424,10 @@ export class Engine {
           }
         }
 
-        reservedCells.add(`${token.document.x},${token.document.y},${token.document.elevation ?? 0}`);
+        reservedCells.add(`${doc.x},${doc.y},${doc.elevation ?? 0}`);
         results.push({
-          token,
-          npcId: this.getNpcIdForToken(token),
+          token: doc,
+          npcId: this.getNpcIdForToken(doc),
           fromRoom,
           toRoom: fromRoom,
           viaHallway: null,
@@ -2394,7 +2443,7 @@ export class Engine {
         try {
           await Promise.all(
             movingResults.map(res =>
-              this.executeTokenMove(res.token.document, res.placement, {
+              this.executeTokenMove(res.token.document || res.token, res.placement, {
                 fromRoom: res.fromRoom,
                 viaHallway: res.viaHallway,
                 toRoom: res.toRoom,
@@ -2418,7 +2467,7 @@ export class Engine {
       let publicDirty = false;
 
       for (const res of results) {
-        const doc = res.token.document;
+        const doc = res.token.document || res.token;
         const visibleTokens = this.getVisibleTokensFor(doc);
         const coOccupants = this.getTokensInRoom(res.toRoom, doc.id);
 
