@@ -112,6 +112,7 @@
           {{#each activeCastCheckboxes}}
             <label class="hm-cast-item">
               <input type="checkbox" data-action="toggleActiveNpc" data-npc-id="{{id}}" {{#if checked}}checked{{/if}} />
+              {{#if tokenColor}}<span class="hm-token-swatch" style="background: {{tokenColor}};"></span>{{/if}}
               <span>{{name}}</span>
               <span class="hm-muted-text">({{category}})</span>
             </label>
@@ -209,7 +210,7 @@
         {{#each motivesList}}
           <div class="hm-card">
             <div class="hm-card-header">
-              <span>{{name}}</span>
+              <span>{{#if tokenColor}}<span class="hm-token-swatch" style="background: {{tokenColor}};"></span> {{/if}}{{name}}</span>
               <div>
                 {{#if isKiller}}<span class="hm-badge hm-badge-danger">KILLER</span>{{/if}}
                 {{#if isVictim}}<span class="hm-badge hm-badge-warn">VICTIM</span>{{/if}}
@@ -281,7 +282,7 @@
         {{#each rosterCards}}
           <div class="hm-card">
             <div class="hm-card-header">
-              <span>{{name}}</span>
+              <span>{{#if tokenColor}}<span class="hm-token-swatch" style="background: {{tokenColor}};"></span> {{/if}}{{name}}</span>
               {{#if isImported}}
                 <span class="hm-badge hm-badge-ok">Imported</span>
               {{else}}

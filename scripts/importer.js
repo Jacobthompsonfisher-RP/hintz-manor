@@ -43,7 +43,36 @@ export class Importer {
   }
 
   /**
-   * Imports all 13 Hintz Manor NPCs into game.actors, backfilling flags on any existing matches.
+   * Returns true if a token/prototypeToken tint value is unset or Foundry's default white (#ffffff).
+   * @param {any} tint
+   * @returns {boolean}
+   */
+  static isDefaultTokenTint(tint) {
+    if (tint == null || tint === '') return true;
+    if (typeof tint === 'number') return tint === 0xffffff;
+    const str = String(tint?.css ?? tint).trim().toLowerCase();
+    return !str || str === '#ffffff' || str === '#fff' || str === '16777215';
+  }
+
+  /**
+   * Resolves the hex tint color for an NPC token, preserving any custom non-white tint set on its Actor.
+   * @param {Object|null} npc
+   * @param {Actor|null} [actor=null]
+   * @returns {string}
+   */
+  static resolveNpcTokenTint(npc, actor = null) {
+    const protoTint = actor?.prototypeToken?.texture?.tint;
+    if (!this.isDefaultTokenTint(protoTint)) {
+      if (typeof protoTint === 'number') {
+        return `#${protoTint.toString(16).padStart(6, '0')}`;
+      }
+      return String(protoTint?.css ?? protoTint);
+    }
+    return npc?.tokenColor || '#ffffff';
+  }
+
+  /**
+   * Imports all 13 Hintz Manor NPCs into game.actors, backfilling flags and default prototype token colors on existing matches.
    * @returns {Promise<Actor[]>}
    */
   static async importAllActors() {
@@ -59,15 +88,27 @@ export class Importer {
         if (!existing.getFlag(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID)) {
           await existing.setFlag(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID, npc.id);
         }
+        if (
+          npc.tokenColor &&
+          this.isDefaultTokenTint(existing.prototypeToken?.texture?.tint) &&
+          typeof existing.update === 'function'
+        ) {
+          await existing.update({ 'prototypeToken.texture.tint': npc.tokenColor });
+        }
         resolvedActors.push(existing);
       } else {
+        const avatarSrc = npc.avatar || 'icons/svg/mystery-man.svg';
         toCreate.push({
           name: npc.name,
           type: actorType,
-          img: npc.avatar || 'icons/svg/mystery-man.svg',
+          img: avatarSrc,
           prototypeToken: {
             name: npc.name,
             actorLink: true,
+            texture: {
+              src: avatarSrc,
+              ...(npc.tokenColor ? { tint: npc.tokenColor } : {})
+            },
             sight: { enabled: true }
           },
           flags: {
@@ -360,6 +401,44 @@ export class Importer {
     }
     if (shapeUpdates.length > 0) {
       await scene.updateEmbeddedDocuments('Region', shapeUpdates);
+      changed = true;
+    }
+
+    // Convert legacy 1F Den north door ([1600..1800, 1600]) to an unrestricted-vision window
+    const level1F = Array.from(scene.levels || []).find(
+      l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'Hintz1f' || l.name === 'Ground Floor (1F)'
+    );
+    const is1FWall = (w) =>
+      (level1F &&
+        (w.level === level1F.id ||
+          w.levels?.has?.(level1F.id) ||
+          (Array.isArray(w.levels) && w.levels.includes(level1F.id)))) ||
+      (w.elevation?.bottom === 0 && w.elevation?.top === 10);
+
+    const denNorthDoorWalls = Array.from(scene.walls || []).filter(w => {
+      if (!is1FWall(w) || w.door !== 1 || !Array.isArray(w.c)) return false;
+      const [x1, y1, x2, y2] = w.c;
+      return (
+        y1 === 1600 + oy &&
+        y2 === 1600 + oy &&
+        Math.min(x1, x2) === 1600 + ox &&
+        Math.max(x1, x2) === 1800 + ox
+      );
+    });
+    if (denNorthDoorWalls.length > 0) {
+      const wp = WALL_PRESETS.window;
+      await scene.updateEmbeddedDocuments(
+        'Wall',
+        denNorthDoorWalls.map(w => ({
+          _id: w.id,
+          door: wp.door,
+          ds: wp.ds,
+          move: wp.move,
+          sight: wp.sight,
+          light: wp.light,
+          sound: wp.sound
+        }))
+      );
       changed = true;
     }
 
@@ -874,7 +953,8 @@ export class Importer {
       : null;
 
     const toDeleteIds = [];
-    const flagBackfills = [];
+    const tokenUpdates = [];
+    const updatedActors = new Set();
 
     for (const t of Array.from(scene.tokens || [])) {
       const tokenFlag = t.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID);
@@ -888,11 +968,31 @@ export class Importer {
 
       if (allowedSet && !allowedSet.has(npcId)) {
         toDeleteIds.push(t.id);
-      } else if (!tokenFlag) {
-        flagBackfills.push({
-          _id: t.id,
-          [`flags.${HINTZ_MANOR.ID}.${HINTZ_MANOR.FLAGS.NPC_ID}`]: npcId
-        });
+      } else {
+        const npc = NPC_ROSTER.find(n => n.id === npcId);
+        const actor = t.actor || game.actors?.get?.(t.actorId) || (npc ? this.findActorForNPC(npc) : null);
+        if (
+          actor &&
+          npc?.tokenColor &&
+          !updatedActors.has(actor.id) &&
+          this.isDefaultTokenTint(actor.prototypeToken?.texture?.tint) &&
+          typeof actor.update === 'function'
+        ) {
+          updatedActors.add(actor.id);
+          await actor.update({ 'prototypeToken.texture.tint': npc.tokenColor });
+        }
+
+        const patch = { _id: t.id };
+        let needsPatch = false;
+        if (!tokenFlag) {
+          patch[`flags.${HINTZ_MANOR.ID}.${HINTZ_MANOR.FLAGS.NPC_ID}`] = npcId;
+          needsPatch = true;
+        }
+        if (npc?.tokenColor && this.isDefaultTokenTint(t.texture?.tint)) {
+          patch['texture.tint'] = this.resolveNpcTokenTint(npc, actor);
+          needsPatch = true;
+        }
+        if (needsPatch) tokenUpdates.push(patch);
       }
     }
 
@@ -901,8 +1001,8 @@ export class Importer {
       await scene.deleteEmbeddedDocuments('Token', toDeleteIds);
       modified = true;
     }
-    if (flagBackfills.length > 0) {
-      await scene.updateEmbeddedDocuments('Token', flagBackfills);
+    if (tokenUpdates.length > 0) {
+      await scene.updateEmbeddedDocuments('Token', tokenUpdates);
       modified = true;
     }
     if (allowedSet) {
@@ -962,6 +1062,7 @@ export class Importer {
 
       const anchor = npc.startingRoom === 'Garden' ? { x: 2800 + ox, y: 2900 + oy } : null;
       const cell = this.#findSpawnCellInSpace(scene, npc.startingRoom, ox, oy, gridSize, occupiedCells, anchor);
+      const resolvedTint = this.resolveNpcTokenTint(npc, actor);
 
       const tokenData = {
         name: npc.name,
@@ -970,7 +1071,10 @@ export class Importer {
         x: cell.x,
         y: cell.y,
         elevation: floorSpec.bottom,
-        texture: { src: actor.img || npc.avatar || 'icons/svg/mystery-man.svg' },
+        texture: {
+          src: actor.img || npc.avatar || 'icons/svg/mystery-man.svg',
+          tint: resolvedTint
+        },
         sight: { enabled: true },
         flags: {
           [HINTZ_MANOR.ID]: {

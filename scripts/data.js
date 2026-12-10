@@ -357,6 +357,7 @@ export const MANOR_SPACES = [
       { x: 2600, y: 1600, width: 3400, height: 3200 }
     ],
     npcZones: [
+      { x: 1600, y: 1200, width: 300, height: 200 },
       { x: 2700, y: 2800, width: 400, height: 400 },
       { x: 3100, y: 2600, width: 1000, height: 200 },
       { x: 3400, y: 1700, width: 1200, height: 200 },
@@ -662,7 +663,7 @@ export const ROLE_ROOM_PREFERENCES = {
       'Gallery', 'Tearoom', 'Wine Cellar', 'Observatory'
     ],
     secondary: [
-      'Garden', 'Art Room', 'Greenhouse', 'Coat Check', 'Hedonism Room'
+      'Garden', 'Art Room', 'Greenhouse', 'Coat Check', 'Hedonism Room', 'Laboratory'
     ],
     avoided: [
       'Staff Bedroom 1', 'Staff Bedroom 2', 'Staff Bedroom 3', 'Staff Bedroom 4',
@@ -674,10 +675,10 @@ export const ROLE_ROOM_PREFERENCES = {
     preferred: [
       'Game Parlor', 'Den', 'Dining Room', 'Ballroom',
       'Library 1F', 'Library 2F', 'Gallery', 'Art Room',
-      'Tearoom', 'Greenhouse', 'Observatory'
+      'Tearoom', 'Greenhouse', 'Observatory', 'Wine Cellar'
     ],
     secondary: [
-      'Office', 'Master Bedroom', 'Wine Cellar', 'Laboratory', 'Hedonism Room', 'Coat Check', 'Garden',
+      'Office', 'Master Bedroom', 'Laboratory', 'Hedonism Room', 'Coat Check', 'Garden',
       'Guest Room 1', 'Guest Room 2', 'Guest Room 3', 'Guest Room 4', 'Guest Room 5', 'Guest Room 6'
     ],
     avoided: [
@@ -689,7 +690,7 @@ export const ROLE_ROOM_PREFERENCES = {
   Staff: {
     preferred: [
       'Kitchen', 'Pantry', 'Laundry', 'Dining Room', 'Coat Check',
-      'Staff Kitchen/Dining', 'Wine Cellar', 'Central Hall 1F', 'Landing',
+      'Staff Kitchen/Dining', 'Wine Cellar', 'Central Hall 1F', 'Landing', 'Basement Hall',
       'Greenhouse', 'Storage Shed'
     ],
     secondary: [
@@ -707,9 +708,9 @@ export const ROOM_GRAPH = {
   'Basement Hall': ['Hedonism Room', 'Laboratory', 'Wine Cellar', 'Laundry', 'Pantry', 'Garden', 'Kitchen'],
   'Hedonism Room': ['Basement Hall'],
   'Laboratory': ['Basement Hall'],
-  'Wine Cellar': ['Basement Hall'],
+  'Wine Cellar': ['Basement Hall', 'Kitchen'],
   'Laundry': ['Basement Hall'],
-  'Pantry': ['Basement Hall'],
+  'Pantry': ['Basement Hall', 'Kitchen'],
 
   // 1F
   'Central Hall 1F': [
@@ -722,7 +723,7 @@ export const ROOM_GRAPH = {
   'Bathroom (1F West)': ['Central Hall 1F'],
   'Bathroom (1F East)': ['Central Hall 1F'],
   'Dining Room': ['Central Hall 1F', 'Kitchen'],
-  'Kitchen': ['Central Hall 1F', 'Dining Room', 'Basement Hall', 'Landing'],
+  'Kitchen': ['Central Hall 1F', 'Dining Room', 'Basement Hall', 'Wine Cellar', 'Pantry', 'Landing'],
   'Ballroom': ['Central Hall 1F', 'Garden'],
   'Coat Check': ['Central Hall 1F'],
   'Garden': ['Ballroom', 'Staff Hallway', 'Staff Kitchen/Dining', 'Basement Hall'],
@@ -774,11 +775,13 @@ export const ROOM_GRAPH = {
 
 export const TRANSIT_PASS_GRAPH = {
   'Basement Hall': {
-    'Hedonism Room': ['Laboratory', 'Wine Cellar'],
-    'Laboratory': ['Hedonism Room', 'Laundry'],
-    'Wine Cellar': ['Hedonism Room', 'Laundry', 'Pantry'],
-    'Laundry': ['Laboratory', 'Wine Cellar', 'Pantry'],
-    'Pantry': ['Wine Cellar', 'Laundry']
+    'Hedonism Room': ['Laboratory', 'Wine Cellar', 'Garden', 'Kitchen'],
+    'Laboratory': ['Hedonism Room', 'Laundry', 'Garden', 'Kitchen'],
+    'Wine Cellar': ['Hedonism Room', 'Laundry', 'Pantry', 'Garden'],
+    'Laundry': ['Laboratory', 'Wine Cellar', 'Pantry', 'Garden', 'Kitchen'],
+    'Pantry': ['Wine Cellar', 'Laundry'],
+    'Garden': ['Hedonism Room', 'Laboratory', 'Wine Cellar', 'Laundry'],
+    'Kitchen': ['Hedonism Room', 'Laboratory', 'Laundry']
   },
   'Central Hall 1F': {
     'Game Parlor': ['Den', 'Bathroom (1F West)', 'Dining Room'],
@@ -832,10 +835,12 @@ export const NPC_ROSTER = [
     title: 'Lord of Hintz Manor',
     role: 'Host / Victim',
     category: 'Host',
+    tokenColor: '#fcc419',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'The wealthy and enigmatic owner of Hintz Manor. Known for his vast art collection, hidden debt, and rumoured sudden changes to his family testament.',
     personality: 'Arrogant, secretive, and demanding.',
-    startingRoom: 'Den'
+    startingRoom: 'Den',
+    preferredRooms: ['Den', 'Office', 'Wine Cellar', 'Hedonism Room', 'Gallery']
   },
   {
     id: 'butler-higgins',
@@ -843,10 +848,12 @@ export const NPC_ROSTER = [
     title: 'Head Butler',
     role: 'Staff',
     category: 'Staff',
+    tokenColor: '#74c0fc',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Has served Hintz Manor for thirty years. Knows every secret passage, keyhole, and scandal within the estate.',
     personality: 'Impeccably formal, watchful, and fiercely loyal to the manor reputation.',
-    startingRoom: 'Central Hall 1F'
+    startingRoom: 'Central Hall 1F',
+    preferredRooms: ['Central Hall 1F', 'Dining Room', 'Wine Cellar', 'Den', 'Ballroom']
   },
   {
     id: 'housekeeper-gable',
@@ -854,10 +861,12 @@ export const NPC_ROSTER = [
     title: 'Head Housekeeper',
     role: 'Staff',
     category: 'Staff',
+    tokenColor: '#c2255c',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Manages the linen, keys, and domestic affairs. Recently discovered missing silverware and forged financial ledgers.',
     personality: 'Stern, sharp-tongued, and observant.',
-    startingRoom: 'Staff Kitchen/Dining'
+    startingRoom: 'Staff Kitchen/Dining',
+    preferredRooms: ['Laundry', 'Pantry', 'Kitchen', 'Staff Kitchen/Dining', 'Landing']
   },
   {
     id: 'chef-henri',
@@ -865,10 +874,12 @@ export const NPC_ROSTER = [
     title: 'Master Chef',
     role: 'Staff',
     category: 'Staff',
+    tokenColor: '#94d82d',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'A fiery French culinary master with a dark past. Secretly owes vast sums to underground syndicate gamblers.',
     personality: 'Passionate, volatile, and proud.',
-    startingRoom: 'Kitchen'
+    startingRoom: 'Kitchen',
+    preferredRooms: ['Kitchen', 'Pantry', 'Wine Cellar', 'Dining Room']
   },
   {
     id: 'maid-clara',
@@ -876,10 +887,12 @@ export const NPC_ROSTER = [
     title: 'Head Parlor Maid',
     role: 'Staff',
     category: 'Staff',
+    tokenColor: '#f783ac',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Quiet and unassuming, Clara hears every conversation whispered behind heavy velvet curtains.',
     personality: 'Timid on the surface, calculating underneath.',
-    startingRoom: 'Dining Room'
+    startingRoom: 'Dining Room',
+    preferredRooms: ['Dining Room', 'Game Parlor', 'Ballroom', 'Laundry', 'Tearoom']
   },
   {
     id: 'valet-james',
@@ -887,10 +900,12 @@ export const NPC_ROSTER = [
     title: 'Personal Valet',
     role: 'Staff',
     category: 'Staff',
+    tokenColor: '#0ca678',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Lord Hintz’s private valet. Holds compromising love letters between high-society guests.',
     personality: 'Smooth-talking, ambitious, and stealthy.',
-    startingRoom: 'Coat Check'
+    startingRoom: 'Coat Check',
+    preferredRooms: ['Coat Check', 'Master Bedroom', 'Master Closet', 'Laundry', 'Hedonism Room']
   },
   {
     id: 'gardener-thomas',
@@ -898,11 +913,12 @@ export const NPC_ROSTER = [
     title: 'Head Gardener',
     role: 'Staff',
     category: 'Staff',
+    tokenColor: '#2b8a3e',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Tends the greenhouse poisons, nightshades, and estate grounds. Secretly knows who dug the midnight graves.',
     personality: 'Gruff, solitary, and quiet.',
     startingRoom: 'Garden',
-    preferredRooms: ['Garden', 'Greenhouse', 'Storage Shed']
+    preferredRooms: ['Garden', 'Greenhouse', 'Storage Shed', 'Laboratory']
   },
   {
     id: 'prof-sterling',
@@ -910,10 +926,12 @@ export const NPC_ROSTER = [
     title: 'Eccentric Antiquarian',
     role: 'Guest',
     category: 'Guest',
+    tokenColor: '#cc5de8',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'A disgraced university professor obsessed with ancient occult artifacts allegedly buried in Hintz Manor’s cellar.',
     personality: 'Obsessive, nervous, and articulate.',
-    startingRoom: 'Library 1F'
+    startingRoom: 'Library 1F',
+    preferredRooms: ['Wine Cellar', 'Laboratory', 'Library 1F', 'Library 2F', 'Gallery']
   },
   {
     id: 'gen-vance',
@@ -921,10 +939,12 @@ export const NPC_ROSTER = [
     title: 'Retired Army General',
     role: 'Guest',
     category: 'Guest',
+    tokenColor: '#f76707',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Decorated military officer with a crippling gambling habit and an unresolved grudge from the colonial wars.',
     personality: 'Commanding, impatient, and rigid.',
-    startingRoom: 'Game Parlor'
+    startingRoom: 'Game Parlor',
+    preferredRooms: ['Game Parlor', 'Den', 'Wine Cellar', 'Dining Room']
   },
   {
     id: 'miss-vivienne',
@@ -932,10 +952,12 @@ export const NPC_ROSTER = [
     title: 'Glamorous Actress',
     role: 'Guest',
     category: 'Guest',
+    tokenColor: '#e03131',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'A famous theater star whose lavish lifestyle conceals mounting blackmail demands from an unknown extortionist.',
     personality: 'Dramatic, charming, and guarded.',
-    startingRoom: 'Ballroom'
+    startingRoom: 'Ballroom',
+    preferredRooms: ['Ballroom', 'Hedonism Room', 'Tearoom', 'Gallery', 'Dining Room']
   },
   {
     id: 'lawyer-blackwood',
@@ -943,10 +965,12 @@ export const NPC_ROSTER = [
     title: 'Family Attorney',
     role: 'Guest',
     category: 'Guest',
+    tokenColor: '#7950f2',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'The cunning lawyer handling Lord Hintz’s revised last will and testament. Would profit immensely from a sudden demise.',
     personality: 'Cold, precise, and persuasive.',
-    startingRoom: 'Office'
+    startingRoom: 'Office',
+    preferredRooms: ['Office', 'Den', 'Library 1F', 'Wine Cellar']
   },
   {
     id: 'lady-eleanor',
@@ -954,10 +978,12 @@ export const NPC_ROSTER = [
     title: 'Estranged Aristocrat',
     role: 'Guest',
     category: 'Guest',
+    tokenColor: '#364fc7',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Lord Hintz’s estranged sister who claims half the estate belonged to her late husband.',
     personality: 'Haughty, vindictive, and sharp.',
-    startingRoom: 'Gallery'
+    startingRoom: 'Gallery',
+    preferredRooms: ['Gallery', 'Art Room', 'Tearoom', 'Master Bedroom', 'Ballroom']
   },
   {
     id: 'dr-aris',
@@ -965,9 +991,11 @@ export const NPC_ROSTER = [
     title: 'Manor Physician',
     role: 'Guest',
     category: 'Guest',
+    tokenColor: '#15aabf',
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'The family doctor with access to lethal medical narcotics and a suspicious history of sudden patient deaths.',
     personality: 'Calm, clinical, and enigmatic.',
-    startingRoom: 'Library 2F'
+    startingRoom: 'Library 2F',
+    preferredRooms: ['Laboratory', 'Library 2F', 'Greenhouse', 'Observatory']
   }
 ];

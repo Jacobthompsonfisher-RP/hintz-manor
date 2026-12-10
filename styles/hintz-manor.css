@@ -506,6 +506,16 @@
   font-family: inherit;
 }
 
+.hm-token-swatch {
+  display: inline-block;
+  width: 0.68rem;
+  height: 0.68rem;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
 .hm-divider {
   border: 0;
   border-top: 1px dashed rgba(197, 160, 89, 0.45);

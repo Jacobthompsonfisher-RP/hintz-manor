@@ -77,6 +77,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       id: npc.id,
       name: npc.name,
       category: npc.category,
+      tokenColor: npc.tokenColor,
       checked: activeSet.has(npc.id)
     }));
 
@@ -117,6 +118,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
         id: npc.id,
         name: npc.name,
         role: npc.role,
+        tokenColor: npc.tokenColor,
         isActive: isVictim || activeSet.has(npc.id),
         isKiller,
         isVictim,
