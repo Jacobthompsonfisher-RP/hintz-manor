@@ -365,7 +365,15 @@ export class Importer {
       }
     }
 
-    // 4. Auto-sync all 48 Manor Room & Transit Space regions to MANOR_SPACES (+ ox, + oy)
+    // Look up current mystery phase so the solving phase keeps Coat Check back room unlocked
+    const caseJournal = game.journal?.find?.(
+      j => j.name === HINTZ_MANOR.GM_CASE_JOURNAL_NAME || j.getFlag?.(HINTZ_MANOR.ID, 'isCaseFile') === true
+    );
+    const phase = caseJournal?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.CASE_DATA)?.phase;
+    const isSolvingPhase =
+      phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED || phase === HINTZ_MANOR.PHASES.SOLVED;
+
+    // 4. Auto-sync all 49 Manor Room & Transit Space regions to MANOR_SPACES (+ ox, + oy), creating any new regions
     const { ox, oy } = this.getSceneOriginOffset(scene);
     const currentRegions = Array.from(scene.regions || []);
     const sameShapes = (actualShapes, expectedShapes) => {
@@ -384,10 +392,10 @@ export class Importer {
       });
     };
 
+    const regionFieldsSchema = foundry.documents?.BaseRegion?.schema?.fields || {};
     const shapeUpdates = [];
+    const missingRegions = [];
     for (const space of MANOR_SPACES) {
-      const region = currentRegions.find(r => r.name === space.name);
-      if (!region) continue;
       const expectedShapes = space.shapes.map(s => ({
         type: 'rectangle',
         x: s.x + ox,
@@ -395,13 +403,45 @@ export class Importer {
         width: s.width,
         height: s.height
       }));
+      const region = currentRegions.find(r => r.name === space.name);
+      if (!region) {
+        const floorSpec = MANOR_FLOORS.find(f => f.key === space.floorKey);
+        const levelDoc = Array.from(scene.levels || []).find(
+          l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === space.floorKey || l.name === floorSpec?.name
+        );
+        const regionData = {
+          name: space.name,
+          color: space.color,
+          shapes: expectedShapes
+        };
+        if ('levels' in regionFieldsSchema && levelDoc) regionData.levels = [levelDoc.id];
+        else if ('level' in regionFieldsSchema && levelDoc) regionData.level = levelDoc.id;
+        if ('elevation' in regionFieldsSchema && floorSpec) {
+          regionData.elevation = { bottom: floorSpec.bottom, top: floorSpec.top };
+        }
+        if ('visibility' in regionFieldsSchema) {
+          regionData.visibility = CONST?.REGION_VISIBILITY?.LAYER ?? 0;
+        }
+        missingRegions.push(regionData);
+        continue;
+      }
       if (!sameShapes(region.shapes, expectedShapes)) {
         shapeUpdates.push({ _id: region.id, shapes: expectedShapes });
       }
     }
+    if (missingRegions.length > 0) {
+      await scene.createEmbeddedDocuments('Region', missingRegions);
+      changed = true;
+    }
     if (shapeUpdates.length > 0) {
       await scene.updateEmbeddedDocuments('Region', shapeUpdates);
       changed = true;
+    }
+
+    if (!isSolvingPhase) {
+      if (await this.setCoatCheckBackDoorLocked(scene, true)) {
+        changed = true;
+      }
     }
 
     // Convert legacy 1F Den north door ([1600..1800, 1600]) to an unrestricted-vision window
@@ -533,9 +573,10 @@ export class Importer {
       const localX = cx - ox;
       const localY = cy - oy;
 
-      const floorSpaces = floorSpec
+      const floorSpaces = (floorSpec
         ? MANOR_SPACES.filter(s => s.floorKey === floorSpec.key)
-        : MANOR_SPACES;
+        : MANOR_SPACES
+      ).filter(s => isSolvingPhase || !s.inaccessibleDuringPlay);
       const getAllowedShapes = (space) =>
         Array.isArray(space.npcZones) && space.npcZones.length > 0 ? space.npcZones : space.shapes;
 
@@ -929,6 +970,48 @@ export class Importer {
   }
 
   /**
+   * Locks or unlocks the Coat Check back room partition door ([2300, 3700]..[2300, 3800] on 1F).
+   * @param {Scene} [scene=canvas?.scene]
+   * @param {boolean} [locked=true]
+   * @returns {Promise<boolean>}
+   */
+  static async setCoatCheckBackDoorLocked(scene = canvas?.scene, locked = true) {
+    if (!game.user?.isGM || !scene) return false;
+    const { ox, oy } = this.getSceneOriginOffset(scene);
+    const level1F = Array.from(scene.levels || []).find(
+      l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'Hintz1f' || l.name === 'Ground Floor (1F)'
+    );
+    const is1FWall = (w) =>
+      (level1F &&
+        (w.level === level1F.id ||
+          w.levels?.has?.(level1F.id) ||
+          (Array.isArray(w.levels) && w.levels.includes(level1F.id)))) ||
+      (w.elevation?.bottom === 0 && w.elevation?.top === 10);
+
+    const targetState = locked
+      ? (CONST?.WALL_DOOR_STATES?.LOCKED ?? 2)
+      : (CONST?.WALL_DOOR_STATES?.CLOSED ?? 0);
+
+    const updates = [];
+    for (const w of Array.from(scene.walls || [])) {
+      if (!is1FWall(w) || w.door !== 1 || !Array.isArray(w.c)) continue;
+      const [x1, y1, x2, y2] = w.c;
+      if (
+        x1 === 2300 + ox &&
+        x2 === 2300 + ox &&
+        Math.min(y1, y2) === 3700 + oy &&
+        Math.max(y1, y2) === 3800 + oy &&
+        w.ds !== targetState
+      ) {
+        updates.push({ _id: w.id, ds: targetState });
+      }
+    }
+    if (updates.length === 0) return false;
+    await scene.updateEmbeddedDocuments('Wall', updates);
+    return true;
+  }
+
+  /**
    * Synchronizes tokens on the Manor scene with the active cast: deletes inactive roster tokens,
    * backfills token-level npcId flags so visual edits cannot detach identity, and spawns missing active tokens.
    * @param {Scene} [scene=canvas?.scene]
@@ -1102,6 +1185,79 @@ export class Importer {
       ui.notifications.info(`${HINTZ_MANOR.TITLE}: Spawned ${created.length} NPC tokens into their starting rooms.`);
     }
     return created;
+  }
+
+  /**
+   * Returns Lord Hintz + all active NPC tokens to their startingRoom ('Dining Room'),
+   * syncing active cast membership and clearing any 'dead' overlay on Lord Hintz.
+   * @param {Scene} [scene=canvas?.scene]
+   * @param {string[]|null} [activeNpcIds=null]
+   * @returns {Promise<number>}
+   */
+  static async returnNPCTokensToStartingRooms(scene = canvas?.scene, activeNpcIds = null) {
+    if (!game.user?.isGM || !scene) return 0;
+
+    await this.syncActiveCastTokens(scene, activeNpcIds, { notify: false });
+
+    const hintzSpec = NPC_ROSTER.find(n => n.id === 'lord-hintz');
+    const hintzActor = hintzSpec ? this.findActorForNPC(hintzSpec) : null;
+    if (hintzActor) {
+      try {
+        await hintzActor.toggleStatusEffect?.('dead', { active: false, overlay: true });
+      } catch (err) {
+        console.warn(`${HINTZ_MANOR.TITLE} | Could not clear dead overlay on reset:`, err);
+      }
+    }
+
+    const tokenFields = foundry.documents?.BaseToken?.schema?.fields || {};
+    const { ox, oy } = this.getSceneOriginOffset(scene);
+    const gridSize = scene.grid?.size || 100;
+    const allTokens = Array.from(scene.tokens || []);
+
+    const getNpcId = (t) =>
+      t.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
+      t.actor?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
+      game.actors?.get?.(t.actorId)?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.NPC_ID) ||
+      NPC_ROSTER.find(n => n.name === t.name)?.id ||
+      null;
+
+    // Reserve cells occupied by non-NPC (Player) tokens only so returning NPCs redistribute cleanly
+    const occupiedCells = new Set();
+    const npcTokens = [];
+    for (const t of allTokens) {
+      if (t.hidden) continue;
+      const nid = getNpcId(t);
+      if (nid) npcTokens.push({ token: t, npcId: nid });
+      else occupiedCells.add(`${t.x},${t.y},${t.elevation ?? 0}`);
+    }
+
+    const updates = [];
+    for (const { token, npcId } of npcTokens) {
+      const npc = NPC_ROSTER.find(n => n.id === npcId);
+      const startRoom = npc?.startingRoom || 'Dining Room';
+      const space = MANOR_SPACES.find(s => s.name === startRoom);
+      const floorSpec = MANOR_FLOORS.find(f => f.key === (space?.floorKey || 'Hintz1f')) || MANOR_FLOORS[1];
+      const levelDoc = Array.from(scene.levels || []).find(
+        l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === floorSpec.key || l.name === floorSpec.name
+      ) || Array.from(scene.levels || [])[0];
+
+      const cell = this.#findSpawnCellInSpace(scene, startRoom, ox, oy, gridSize, occupiedCells);
+      const patch = {
+        _id: token.id,
+        x: cell.x,
+        y: cell.y,
+        elevation: cell.elevation
+      };
+      if ('level' in tokenFields && levelDoc) {
+        patch.level = levelDoc.id;
+      }
+      updates.push(patch);
+    }
+
+    if (updates.length > 0) {
+      await scene.updateEmbeddedDocuments('Token', updates, { teleport: true, animate: false });
+    }
+    return updates.length;
   }
 
   /**

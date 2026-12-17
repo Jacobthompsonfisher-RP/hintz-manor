@@ -117,6 +117,7 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#8b1e24',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 900, y: 1700, width: 500, height: 600 }],
     defaultItems: ['Velvet Riding Crop', 'Brass Censer']
   },
@@ -126,6 +127,7 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#6b3e75',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 2000, y: 1700, width: 500, height: 600 }],
     defaultItems: ['Surgical Bonesaw', 'Laudanum Vial']
   },
@@ -135,6 +137,7 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#733443',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [
       { x: 900, y: 2300, width: 300, height: 1200 },
       { x: 1200, y: 2500, width: 200, height: 600 },
@@ -148,6 +151,7 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#4e677a',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [
       { x: 2200, y: 2400, width: 300, height: 1100 },
       { x: 2000, y: 2500, width: 200, height: 600 },
@@ -161,6 +165,7 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#7d623c',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 900, y: 3500, width: 1600, height: 400 }],
     defaultItems: ['Carving Knife', 'Iron Meat Hook']
   },
@@ -170,6 +175,7 @@ export const MANOR_SPACES = [
     elevation: -10,
     color: '#555555',
     weaponEligible: false,
+    hidingEligible: false,
     shapes: [
       { x: 1400, y: 1700, width: 500, height: 400 },
       { x: 1400, y: 2100, width: 600, height: 1400 }
@@ -184,6 +190,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#2e6f54',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 800, y: 1600, width: 600, height: 600 }],
     defaultItems: ['Fireplace Poker', 'Weighted Billiard Cue', 'Crystal Decanter']
   },
@@ -193,6 +200,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#7a3e2e',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 1400, y: 1600, width: 600, height: 600 }],
     defaultItems: ['Fireplace Poker', 'Bronze Bust']
   },
@@ -202,6 +210,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#4c5f8a',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 2000, y: 1600, width: 600, height: 600 }],
     defaultItems: ['Fireplace Poker', 'Marble Bookend']
   },
@@ -210,18 +219,22 @@ export const MANOR_SPACES = [
     floorKey: 'Hintz1f',
     elevation: 0,
     color: '#4c7b8a',
-    weaponEligible: true,
+    isBathroom: true,
+    weaponEligible: false,
+    hidingEligible: true,
     shapes: [{ x: 800, y: 2200, width: 200, height: 200 }],
-    defaultItems: ['Straight Razor', 'Apothecary Bottle']
+    defaultItems: []
   },
   {
     name: 'Bathroom (1F East)',
     floorKey: 'Hintz1f',
     elevation: 0,
     color: '#4c7b8a',
-    weaponEligible: true,
+    isBathroom: true,
+    weaponEligible: false,
+    hidingEligible: true,
     shapes: [{ x: 2400, y: 2200, width: 200, height: 200 }],
-    defaultItems: ['Straight Razor', 'Apothecary Bottle']
+    defaultItems: []
   },
   {
     name: 'Dining Room',
@@ -229,6 +242,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#8a5d3b',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 800, y: 2400, width: 600, height: 900 }],
     defaultItems: ['Carving Knife', 'Silver Serving Skewer']
   },
@@ -238,6 +252,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#5c6b73',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 800, y: 3300, width: 600, height: 700 }],
     defaultItems: ['Carving Knife', "Butcher's Cleaver", 'Cast-Iron Skillet']
   },
@@ -247,6 +262,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#7a5a8a',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 2000, y: 2400, width: 600, height: 1100 }],
     defaultItems: ['Piano Wire', 'Brass Music Stand']
   },
@@ -256,8 +272,20 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#7a5038',
     weaponEligible: true,
-    shapes: [{ x: 2300, y: 3500, width: 300, height: 500 }],
+    hidingEligible: true,
+    shapes: [{ x: 2000, y: 3500, width: 300, height: 500 }],
     defaultItems: ['Ceremonial Rapier', 'Weighted Walking Cane']
+  },
+  {
+    name: 'Coat Check Back Room',
+    floorKey: 'Hintz1f',
+    elevation: 0,
+    color: '#593a28',
+    weaponEligible: false,
+    hidingEligible: false,
+    inaccessibleDuringPlay: true,
+    shapes: [{ x: 2300, y: 3500, width: 300, height: 500 }],
+    defaultItems: []
   },
   {
     name: 'Staff Bedroom 1',
@@ -265,6 +293,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6e5d4f',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 3800, y: 600, width: 300, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -275,6 +304,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6e5d4f',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 4100, y: 600, width: 300, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -285,6 +315,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6e5d4f',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 4400, y: 600, width: 300, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -295,6 +326,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6e5d4f',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 4700, y: 600, width: 300, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -305,6 +337,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6e5d4f',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 3800, y: 1100, width: 300, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -315,6 +348,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6e5d4f',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 4100, y: 1100, width: 300, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -325,6 +359,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6e5d4f',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 4400, y: 1100, width: 300, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -335,6 +370,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#806844',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [
       { x: 5000, y: 600, width: 400, height: 800 },
       { x: 4700, y: 1100, width: 300, height: 300 }
@@ -347,6 +383,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#4a7c3a',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [
       { x: 0, y: 0, width: 3800, height: 1600 },
       { x: 3800, y: 0, width: 1600, height: 600 },
@@ -372,10 +409,10 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#8f7236',
     weaponEligible: false,
+    hidingEligible: false,
     shapes: [
       { x: 1000, y: 2200, width: 1400, height: 200 },
-      { x: 1400, y: 2400, width: 600, height: 1600 },
-      { x: 2000, y: 3500, width: 300, height: 500 }
+      { x: 1400, y: 2400, width: 600, height: 1600 }
     ],
     defaultItems: []
   },
@@ -385,6 +422,7 @@ export const MANOR_SPACES = [
     elevation: 0,
     color: '#6b6257',
     weaponEligible: false,
+    hidingEligible: false,
     shapes: [{ x: 3800, y: 900, width: 1200, height: 200 }],
     defaultItems: []
   },
@@ -396,6 +434,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#735743',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 800, y: 1600, width: 300, height: 300 }],
     defaultItems: ['Silk Cord', 'Hatpin']
   },
@@ -404,9 +443,11 @@ export const MANOR_SPACES = [
     floorKey: 'Hintz2fa',
     elevation: 10,
     color: '#4c7b8a',
-    weaponEligible: true,
+    isBathroom: true,
+    weaponEligible: false,
+    hidingEligible: true,
     shapes: [{ x: 800, y: 1900, width: 300, height: 300 }],
-    defaultItems: ['Straight Razor', 'Apothecary Bottle', 'Heavy Perfume Flagon']
+    defaultItems: []
   },
   {
     name: 'Master Bedroom',
@@ -414,6 +455,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#8a4a5f',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 1100, y: 1600, width: 500, height: 600 }],
     defaultItems: ['Fireplace Poker', 'Dueling Pistol']
   },
@@ -423,6 +465,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#3f5378',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [
       { x: 1600, y: 1600, width: 400, height: 400 },
       { x: 1600, y: 2000, width: 300, height: 200 }
@@ -435,6 +478,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#5a6ea0',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [
       { x: 2000, y: 1600, width: 600, height: 100 },
       { x: 2000, y: 1700, width: 100, height: 300 },
@@ -449,18 +493,22 @@ export const MANOR_SPACES = [
     floorKey: 'Hintz2fa',
     elevation: 10,
     color: '#4c7b8a',
-    weaponEligible: true,
+    isBathroom: true,
+    weaponEligible: false,
+    hidingEligible: true,
     shapes: [{ x: 800, y: 2200, width: 300, height: 200 }],
-    defaultItems: ['Straight Razor', 'Apothecary Bottle']
+    defaultItems: []
   },
   {
     name: 'Bathroom (2F NE)',
     floorKey: 'Hintz2fa',
     elevation: 10,
     color: '#4c7b8a',
-    weaponEligible: true,
+    isBathroom: true,
+    weaponEligible: false,
+    hidingEligible: true,
     shapes: [{ x: 2300, y: 2200, width: 300, height: 200 }],
-    defaultItems: ['Straight Razor', 'Apothecary Bottle']
+    defaultItems: []
   },
   {
     name: 'Guest Room 1',
@@ -468,6 +516,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#7d6246',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 800, y: 2400, width: 400, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -478,6 +527,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#6b7546',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 800, y: 2700, width: 400, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -488,6 +538,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#8a4a55',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 800, y: 3000, width: 400, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -498,6 +549,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#4b7a53',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 2200, y: 2400, width: 400, height: 400 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -508,6 +560,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#4a628a',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 2200, y: 2800, width: 400, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -518,6 +571,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#6b537d',
     weaponEligible: true,
+    hidingEligible: true,
     bedroomGroup: true,
     shapes: [{ x: 2200, y: 3100, width: 400, height: 300 }],
     defaultItems: ['Silk Cord', 'Hand Mirror']
@@ -527,9 +581,11 @@ export const MANOR_SPACES = [
     floorKey: 'Hintz2fa',
     elevation: 10,
     color: '#4c7b8a',
-    weaponEligible: true,
+    isBathroom: true,
+    weaponEligible: false,
+    hidingEligible: true,
     shapes: [{ x: 2300, y: 3400, width: 300, height: 200 }],
-    defaultItems: ['Straight Razor', 'Apothecary Bottle']
+    defaultItems: []
   },
   {
     name: 'Art Room',
@@ -537,6 +593,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#9c6e3b',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 800, y: 3500, width: 500, height: 500 }],
     defaultItems: ['Palette Knife', 'Turpentine Bottle']
   },
@@ -546,6 +603,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#8a7445',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 1300, y: 3600, width: 1300, height: 400 }],
     defaultItems: ['Halberd Polearm', 'Marble Statuette']
   },
@@ -555,6 +613,7 @@ export const MANOR_SPACES = [
     elevation: 10,
     color: '#8f7236',
     weaponEligible: false,
+    hidingEligible: false,
     shapes: [
       { x: 1100, y: 2200, width: 1200, height: 200 },
       { x: 1200, y: 2400, width: 1000, height: 100 },
@@ -576,6 +635,7 @@ export const MANOR_SPACES = [
     elevation: 20,
     color: '#6e5c49',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 1100, y: 1900, width: 300, height: 600 }],
     defaultItems: ['Crowbar', 'Coiled Rope']
   },
@@ -585,6 +645,7 @@ export const MANOR_SPACES = [
     elevation: 20,
     color: '#3e4e6e',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 2000, y: 1700, width: 500, height: 500 }],
     defaultItems: ['Brass Telescope Tube']
   },
@@ -594,6 +655,7 @@ export const MANOR_SPACES = [
     elevation: 20,
     color: '#3f7349',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 1900, y: 2400, width: 500, height: 600 }],
     defaultItems: ['Belladonna Nightshade', 'Pruning Hook']
   },
@@ -603,6 +665,7 @@ export const MANOR_SPACES = [
     elevation: 20,
     color: '#826b5c',
     weaponEligible: true,
+    hidingEligible: true,
     shapes: [{ x: 1100, y: 3200, width: 1200, height: 500 }],
     defaultItems: ['Carving Knife', 'Porcelain Teapot']
   },
@@ -612,6 +675,7 @@ export const MANOR_SPACES = [
     elevation: 20,
     color: '#6e6a63',
     weaponEligible: false,
+    hidingEligible: false,
     shapes: [
       { x: 900, y: 1700, width: 1100, height: 200 },
       { x: 900, y: 1900, width: 200, height: 2000 },
@@ -725,7 +789,8 @@ export const ROOM_GRAPH = {
   'Dining Room': ['Central Hall 1F', 'Kitchen'],
   'Kitchen': ['Central Hall 1F', 'Dining Room', 'Basement Hall', 'Wine Cellar', 'Pantry', 'Landing'],
   'Ballroom': ['Central Hall 1F', 'Garden'],
-  'Coat Check': ['Central Hall 1F'],
+  'Coat Check': ['Central Hall 1F', 'Coat Check Back Room'],
+  'Coat Check Back Room': ['Coat Check'],
   'Garden': ['Ballroom', 'Staff Hallway', 'Staff Kitchen/Dining', 'Basement Hall'],
   'Staff Hallway': [
     'Garden', 'Staff Bedroom 1', 'Staff Bedroom 2', 'Staff Bedroom 3', 'Staff Bedroom 4',
@@ -839,7 +904,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'The wealthy and enigmatic owner of Hintz Manor. Known for his vast art collection, hidden debt, and rumoured sudden changes to his family testament.',
     personality: 'Arrogant, secretive, and demanding.',
-    startingRoom: 'Den',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Den', 'Office', 'Wine Cellar', 'Hedonism Room', 'Gallery']
   },
   {
@@ -852,7 +917,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Has served Hintz Manor for thirty years. Knows every secret passage, keyhole, and scandal within the estate.',
     personality: 'Impeccably formal, watchful, and fiercely loyal to the manor reputation.',
-    startingRoom: 'Central Hall 1F',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Central Hall 1F', 'Dining Room', 'Wine Cellar', 'Den', 'Ballroom']
   },
   {
@@ -865,7 +930,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Manages the linen, keys, and domestic affairs. Recently discovered missing silverware and forged financial ledgers.',
     personality: 'Stern, sharp-tongued, and observant.',
-    startingRoom: 'Staff Kitchen/Dining',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Laundry', 'Pantry', 'Kitchen', 'Staff Kitchen/Dining', 'Landing']
   },
   {
@@ -878,7 +943,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'A fiery French culinary master with a dark past. Secretly owes vast sums to underground syndicate gamblers.',
     personality: 'Passionate, volatile, and proud.',
-    startingRoom: 'Kitchen',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Kitchen', 'Pantry', 'Wine Cellar', 'Dining Room']
   },
   {
@@ -904,7 +969,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Lord Hintz’s private valet. Holds compromising love letters between high-society guests.',
     personality: 'Smooth-talking, ambitious, and stealthy.',
-    startingRoom: 'Coat Check',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Coat Check', 'Master Bedroom', 'Master Closet', 'Laundry', 'Hedonism Room']
   },
   {
@@ -917,7 +982,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Tends the greenhouse poisons, nightshades, and estate grounds. Secretly knows who dug the midnight graves.',
     personality: 'Gruff, solitary, and quiet.',
-    startingRoom: 'Garden',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Garden', 'Greenhouse', 'Storage Shed', 'Laboratory']
   },
   {
@@ -930,7 +995,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'A disgraced university professor obsessed with ancient occult artifacts allegedly buried in Hintz Manor’s cellar.',
     personality: 'Obsessive, nervous, and articulate.',
-    startingRoom: 'Library 1F',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Wine Cellar', 'Laboratory', 'Library 1F', 'Library 2F', 'Gallery']
   },
   {
@@ -943,7 +1008,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Decorated military officer with a crippling gambling habit and an unresolved grudge from the colonial wars.',
     personality: 'Commanding, impatient, and rigid.',
-    startingRoom: 'Game Parlor',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Game Parlor', 'Den', 'Wine Cellar', 'Dining Room']
   },
   {
@@ -956,7 +1021,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'A famous theater star whose lavish lifestyle conceals mounting blackmail demands from an unknown extortionist.',
     personality: 'Dramatic, charming, and guarded.',
-    startingRoom: 'Ballroom',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Ballroom', 'Hedonism Room', 'Tearoom', 'Gallery', 'Dining Room']
   },
   {
@@ -969,7 +1034,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'The cunning lawyer handling Lord Hintz’s revised last will and testament. Would profit immensely from a sudden demise.',
     personality: 'Cold, precise, and persuasive.',
-    startingRoom: 'Office',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Office', 'Den', 'Library 1F', 'Wine Cellar']
   },
   {
@@ -982,7 +1047,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'Lord Hintz’s estranged sister who claims half the estate belonged to her late husband.',
     personality: 'Haughty, vindictive, and sharp.',
-    startingRoom: 'Gallery',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Gallery', 'Art Room', 'Tearoom', 'Master Bedroom', 'Ballroom']
   },
   {
@@ -995,7 +1060,7 @@ export const NPC_ROSTER = [
     avatar: 'icons/svg/mystery-man.svg',
     bio: 'The family doctor with access to lethal medical narcotics and a suspicious history of sudden patient deaths.',
     personality: 'Calm, clinical, and enigmatic.',
-    startingRoom: 'Library 2F',
+    startingRoom: 'Dining Room',
     preferredRooms: ['Laboratory', 'Library 2F', 'Greenhouse', 'Observatory']
   }
 ];

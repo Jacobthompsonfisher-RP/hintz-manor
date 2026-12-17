@@ -11,6 +11,7 @@ import { DetectiveNotebook } from './notebook.js';
 export class AppManager {
   static gmPanel = null;
   static notebook = null;
+  static murderOpportunityDialog = null;
 
   static openGM() {
     if (!game.user?.isGM) return;
@@ -26,6 +27,87 @@ export class AppManager {
   static refreshOpen() {
     if (this.gmPanel?.rendered) this.gmPanel.render();
     if (this.notebook?.rendered) this.notebook.render();
+  }
+
+  static async closeMurderOpportunityDialog() {
+    if (this.murderOpportunityDialog) {
+      const dlg = this.murderOpportunityDialog;
+      this.murderOpportunityDialog = null;
+      await dlg.close?.().catch(() => {});
+    }
+  }
+
+  static async showMurderOpportunityDialog(opportunity) {
+    if (!game.user?.isGM || !opportunity) return;
+    await this.closeMurderOpportunityDialog();
+
+    const DialogV2 = foundry?.applications?.api?.DialogV2;
+    if (!DialogV2) {
+      this.refreshOpen();
+      return;
+    }
+
+    const escape = foundry.utils?.escapeHTML ?? ((s) => String(s));
+    const optionsHtml = (opportunity.candidateWeapons || [])
+      .map(
+        cw =>
+          `<option value="${escape(cw.id)}">${escape(cw.name)} (from ${escape(cw.room)})</option>`
+      )
+      .join('');
+
+    const content = `
+      <div class="hintz-manor-app" style="padding: 0.4rem;">
+        <p><strong>${escape(opportunity.killerName)}</strong> (<em>${escape(opportunity.motive)}</em>) is alone and unseen with <strong>${escape(opportunity.victimName)}</strong> inside <strong>${escape(opportunity.murderRoom)}</strong> (Round ${opportunity.round}).</p>
+        <p class="hm-muted-text">Because this resulted from manual movement, the murder will not occur automatically.</p>
+        <div class="hm-form-group" style="margin-top: 0.5rem;">
+          <label>Retroactive Weapon from Prior Solo Visit</label>
+          <select name="weaponChoice">
+            <option value="random">Random Eligible Weapon</option>
+            ${optionsHtml}
+          </select>
+        </div>
+      </div>
+    `;
+
+    try {
+      const dlg = new DialogV2({
+        window: {
+          title: 'Hintz Manor — Murder Opportunity',
+          icon: 'fa-solid fa-skull'
+        },
+        modal: false,
+        content,
+        buttons: [
+          {
+            action: 'commit',
+            label: 'Commit Murder',
+            icon: 'fa-solid fa-skull',
+            default: true,
+            callback: async (_ev, button) => {
+              const itemId = button.form?.elements?.weaponChoice?.value || 'random';
+              await Engine.confirmPendingMurder({ itemId });
+              this.murderOpportunityDialog = null;
+              this.refreshOpen();
+            }
+          },
+          {
+            action: 'pass',
+            label: 'Pass / Not Now',
+            icon: 'fa-solid fa-ban',
+            callback: async () => {
+              await Engine.dismissPendingMurder();
+              this.murderOpportunityDialog = null;
+              this.refreshOpen();
+            }
+          }
+        ]
+      });
+      this.murderOpportunityDialog = dlg;
+      await dlg.render({ force: true });
+    } catch (err) {
+      console.warn(`${HINTZ_MANOR.TITLE} | Murder opportunity dialog warning:`, err);
+    }
+    this.refreshOpen();
   }
 }
 
@@ -176,20 +258,32 @@ Hooks.on('updateCombat', async (combat, updateData) => {
   if ('turn' in updateData) {
     const tokenDoc = combat.combatant?.token;
     if (tokenDoc) {
-      await Engine.recordTurnSnapshot(combat.combatant);
+      await Engine.recordTurnSnapshot(combat.combatant, { source: 'manual' });
     }
-    await Engine.evaluateTurnEvents();
+    await Engine.evaluateTurnEvents({ source: 'manual' });
     AppManager.refreshOpen();
   }
 });
 
-// Token movement snapshot & emergent turn evaluation
+// Token movement snapshot & non-automatic emergent turn evaluation
 Hooks.on('updateToken', async (tokenDoc, updateData) => {
   if (!game.user.isGM || Engine._suppressTokenHook) return;
   if (!('x' in updateData || 'y' in updateData || 'elevation' in updateData || 'level' in updateData)) return;
 
-  await Engine.recordTurnSnapshot(tokenDoc);
-  await Engine.evaluateTurnEvents();
+  await Engine.recordTurnSnapshot(tokenDoc, { source: 'manual' });
+  await Engine.evaluateTurnEvents({ source: 'manual' });
+  AppManager.refreshOpen();
+});
+
+// Manual GM Murder Opportunity prompt & live clearing
+Hooks.on('hintzManorMurderOpportunity', async (opportunity) => {
+  await AppManager.showMurderOpportunityDialog(opportunity);
+});
+
+Hooks.on('hintzManorMurderOpportunityChanged', async (opportunity) => {
+  if (!opportunity) {
+    await AppManager.closeMurderOpportunityDialog();
+  }
   AppManager.refreshOpen();
 });
 

@@ -15,6 +15,12 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
     super(options);
     this.activeTab = 'setup';
     this.weaponFloorFilter = 'all';
+    this.trackingView = 'rounds';
+    this.trackingSelectedActor = 'butler-higgins';
+    this.trackingSearchQuery = '';
+    this.trackingRoundFilter = 'all';
+    this.trackingEntriesOnly = false;
+    this._restoreSearchCaret = null;
   }
 
   static DEFAULT_OPTIONS = {
@@ -43,6 +49,13 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       spawnTokens: GMMysteryPanel._onSpawnTokens,
       preExploreFog: GMMysteryPanel._onPreExploreFog,
       advanceNpcRound: GMMysteryPanel._onAdvanceNpcRound,
+      advanceManualRound: GMMysteryPanel._onAdvanceManualRound,
+      confirmPendingMurder: GMMysteryPanel._onConfirmPendingMurder,
+      dismissPendingMurder: GMMysteryPanel._onDismissPendingMurder,
+      switchTrackingView: GMMysteryPanel._onSwitchTrackingView,
+      selectTrackingActor: GMMysteryPanel._onSelectTrackingActor,
+      clearTrackingSearch: GMMysteryPanel._onClearTrackingSearch,
+      toggleTrackingEntriesOnly: GMMysteryPanel._onToggleTrackingEntriesOnly,
       toggleAutoNpcMove: GMMysteryPanel._onToggleAutoNpcMove,
       announceBody: GMMysteryPanel._onAnnounceBody,
       resetMystery: GMMysteryPanel._onResetMystery,
@@ -81,8 +94,9 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       checked: activeSet.has(npc.id)
     }));
 
+    const eligibleWeaponCount = MANOR_SPACES.filter(s => s.weaponEligible).length;
     const floorFilters = [
-      { key: 'all', label: 'All Floors (43)', active: this.weaponFloorFilter === 'all' },
+      { key: 'all', label: `All Floors (${eligibleWeaponCount})`, active: this.weaponFloorFilter === 'all' },
       ...MANOR_FLOORS.map(f => ({
         key: f.key,
         label: f.name,
@@ -91,7 +105,9 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
     ];
 
     const roomWeaponCards = MANOR_SPACES.filter(
-      s => s.weaponEligible && (this.weaponFloorFilter === 'all' || s.floorKey === this.weaponFloorFilter)
+      s =>
+        (s.weaponEligible || (s.hidingEligible && (roomItemsMap[s.name] || []).length > 0)) &&
+        (this.weaponFloorFilter === 'all' || s.floorKey === this.weaponFloorFilter)
     ).map(space => {
       const floorName = MANOR_FLOORS.find(f => f.key === space.floorKey)?.name || space.floorKey;
       const items = (roomItemsMap[space.name] || []).map(it => ({
@@ -105,6 +121,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       return {
         roomName: space.name,
         floorName,
+        isHidingOnly: !space.weaponEligible,
         isBedroomGroup: Boolean(space.bedroomGroup),
         items
       };
@@ -161,6 +178,51 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING ||
       gmState.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED;
 
+    // Tracking & Witness Sheet data
+    const trackedCharacters = Engine.getTrackedCharacters(gmState);
+    const selectedStillTracked = trackedCharacters.some(c => c.actorKey === this.trackingSelectedActor);
+    if (!selectedStillTracked && trackedCharacters.length > 0) {
+      this.trackingSelectedActor = trackedCharacters[0].actorKey;
+    }
+    const dossierChoices = trackedCharacters.map(c => ({
+      ...c,
+      selected: c.actorKey === this.trackingSelectedActor
+    }));
+    const selectedDossier = this.trackingSelectedActor
+      ? Engine.getCharacterHistory(this.trackingSelectedActor, gmState)
+      : null;
+
+    const maxTrackedRound = Math.max(
+      currentRound,
+      ...(gmState.trackingEvents || []).map(e => e.round || 1),
+      1
+    );
+    const roundOptions = [
+      { value: 'all', label: 'All Rounds', selected: String(this.trackingRoundFilter) === 'all' }
+    ];
+    for (let r = maxTrackedRound; r >= 1; r--) {
+      roundOptions.push({
+        value: String(r),
+        label: `Round ${r}`,
+        selected: String(this.trackingRoundFilter) === String(r)
+      });
+    }
+
+    const searchResult = Engine.searchTrackingSheet(gmState, {
+      query: this.trackingSearchQuery,
+      roundFilter: this.trackingRoundFilter,
+      entriesOnly: this.trackingEntriesOnly
+    });
+    const hasSearchQuery = Boolean(searchResult.query);
+    const roundMatrix = !hasSearchQuery && this.trackingView === 'rounds'
+      ? Engine.buildRoundWitnessMatrix(gmState, {
+          roundFilter: this.trackingRoundFilter,
+          entriesOnly: this.trackingEntriesOnly
+        })
+      : [];
+
+    const pendingMurder = gmState.pendingMurderOpportunity || null;
+
     return {
       activeTab: this.activeTab,
       isSetupTab: this.activeTab === 'setup',
@@ -170,6 +232,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       isRosterTab: this.activeTab === 'roster',
       gmState,
       publicState,
+      pendingMurder,
       activeCastCheckboxes,
       activeCount: activeSet.size,
       floorFilters,
@@ -180,6 +243,16 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       alliances: gmState.alliances || [],
       rivalries: gmState.rivalries || [],
       turnLogs: turnLogs.slice(-25).reverse(),
+      trackedCharacters: dossierChoices,
+      selectedDossier,
+      roundOptions,
+      trackingSearchQuery: this.trackingSearchQuery,
+      trackingEntriesOnly: this.trackingEntriesOnly,
+      hasSearchQuery,
+      searchResult,
+      isRoundsTrackingView: !hasSearchQuery && this.trackingView === 'rounds',
+      isDossierTrackingView: !hasSearchQuery && this.trackingView === 'dossier',
+      roundMatrix,
       currentRound,
       nextManorRound: (gmState.manorRound || 1) + 1,
       canAdvanceRound: isActiveRoundPhase,
@@ -192,6 +265,40 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       canAnnounceBody: Boolean(gmState.solution && !gmState.solution.bodyDiscovered),
       importedCount: rosterCards.filter(r => r.isImported).length
     };
+  }
+
+  _onRender(context, options) {
+    super._onRender?.(context, options);
+    const root = this.element;
+    if (!root) return;
+
+    const searchInput = root.querySelector('[name="trackingSearch"]');
+    if (searchInput) {
+      if (this._restoreSearchCaret !== null) {
+        searchInput.focus();
+        const pos = Math.min(this._restoreSearchCaret, searchInput.value.length);
+        try {
+          searchInput.setSelectionRange(pos, pos);
+        } catch {
+          // Ignore selection errors on unsupported inputs
+        }
+        this._restoreSearchCaret = null;
+      }
+
+      searchInput.addEventListener('input', (ev) => {
+        this.trackingSearchQuery = ev.target.value;
+        this._restoreSearchCaret = ev.target.selectionStart ?? ev.target.value.length;
+        this.render();
+      });
+    }
+
+    const roundSelect = root.querySelector('[name="trackingRoundFilter"]');
+    if (roundSelect) {
+      roundSelect.addEventListener('change', (ev) => {
+        this.trackingRoundFilter = ev.target.value || 'all';
+        this.render();
+      });
+    }
   }
 
   static async _onSwitchTab(event, target) {
@@ -246,7 +353,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       await existingScene.view();
       await Importer.cleanupLegacySurfaceAndFog(existingScene);
       await Importer.preExploreSceneFog(existingScene, { pulseLights: true });
-      await Importer.syncActiveCastTokens(existingScene, activeIds, { notify: false });
+      await Importer.returnNPCTokensToStartingRooms(existingScene, activeIds);
     }
 
     await Engine.startMystery({ activeNpcIds: activeIds, preserveCustomItems: true });
@@ -316,6 +423,55 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       ? `${res.movedCount}/${res.totalActiveCount} active NPC(s) moved (${res.lingeredCount} lingered)`
       : `Moved all ${res.movedCount} active NPC(s)`;
     ui.notifications.info(`🎭 Manor Phase (Round ${res.round}): ${detail}.`);
+    this.render();
+  }
+
+  static async _onAdvanceManualRound(event) {
+    event.preventDefault();
+    const res = await Engine.advanceManualRound();
+    if (res?.round) {
+      ui.notifications.info(`${HINTZ_MANOR.TITLE}: Advanced to Round ${res.round} (Manual tracking).`);
+    }
+    this.render();
+  }
+
+  static async _onConfirmPendingMurder(event) {
+    event.preventDefault();
+    const itemId = this.element?.querySelector('[name="pendingMurderWeapon"]')?.value || 'random';
+    await Engine.confirmPendingMurder({ itemId });
+    this.render();
+  }
+
+  static async _onDismissPendingMurder(event) {
+    event.preventDefault();
+    await Engine.dismissPendingMurder();
+    this.render();
+  }
+
+  static async _onSwitchTrackingView(event, target) {
+    event.preventDefault();
+    this.trackingView = target.dataset.view === 'dossier' ? 'dossier' : 'rounds';
+    this.render();
+  }
+
+  static async _onSelectTrackingActor(event, target) {
+    event.preventDefault();
+    const actorKey = target.dataset.actorKey;
+    if (!actorKey) return;
+    this.trackingSelectedActor = actorKey;
+    this.trackingSearchQuery = '';
+    this.trackingView = 'dossier';
+    this.render();
+  }
+
+  static async _onClearTrackingSearch(event) {
+    event.preventDefault();
+    this.trackingSearchQuery = '';
+    this.render();
+  }
+
+  static async _onToggleTrackingEntriesOnly(_event, target) {
+    this.trackingEntriesOnly = Boolean(target.checked);
     this.render();
   }
 
@@ -392,22 +548,21 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static async _onShareAlibi(event, target) {
     event.preventDefault();
-    const npcId = target.dataset.npcId;
-    const npc = NPC_ROSTER.find(n => n.id === npcId);
-    if (!npc) return;
+    const actorKey = target.dataset.actorKey || target.dataset.npcId;
+    if (!actorKey) return;
 
     const gmState = await Engine.getGMState();
-    const token = Engine.findTokenForNPC(npc.id, npc.name);
-    const history = (gmState.turnLogs || []).filter(
-      l => l.actorName === npc.name || (token && l.tokenId === token.id)
+    const hist = Engine.getCharacterHistory(actorKey, gmState);
+    if (!hist) return;
+
+    const witnessedAll = Array.from(
+      new Set(hist.rounds.flatMap(r => r.witnessedList.map(w => `R${r.round}: ${w.text}`)))
     );
-    const visited = Array.from(new Set(history.map(h => h.room)));
-    const seen = Array.from(new Set(history.flatMap(h => h.visibleTokenNames || [])));
 
     await ChatMessage.create({
       speaker: { alias: HINTZ_MANOR.TITLE },
-      content: `<div class="hm-chat-alibi"><strong>Statement from ${npc.name} (${npc.role}):</strong><br/><em>Spaces Visited:</em> ${visited.join(', ') || npc.startingRoom}<br/><em>People Seen:</em> ${seen.join(', ') || 'No one'}</div>`
+      content: `<div class="hm-chat-alibi"><strong>Statement from ${hist.name} (${hist.role}):</strong><br/><em>Spaces Visited:</em> ${hist.roomsVisitedText}<br/><em>Witnessed Movements &amp; Sightings:</em><br/>${witnessedAll.length > 0 ? witnessedAll.join('<br/>') : 'No sightings recorded'}</div>`
     });
-    ui.notifications.info(`${HINTZ_MANOR.TITLE}: Shared ${npc.name}'s statement to Chat.`);
+    ui.notifications.info(`${HINTZ_MANOR.TITLE}: Shared ${hist.name}'s statement to Chat.`);
   }
 }

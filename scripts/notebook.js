@@ -69,6 +69,7 @@ export class DetectiveNotebook extends HandlebarsApplicationMixin(ApplicationV2)
         isEliminated: notebook.eliminatedWeapons?.includes(name)
       })),
       roomFloorGroups,
+      totalEligibleRooms: eligibleSpaces.length,
       allEligibleRooms: eligibleSpaces.map(s => ({
         name: s.name,
         isDefaultMurderRoom: publicState.crimeSceneRoom === s.name

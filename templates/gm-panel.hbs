@@ -15,7 +15,7 @@
       <i class="fa-solid fa-network-wired"></i> Motives
     </button>
     <button type="button" class="hm-tab-btn {{#if isKnowledgeTab}}active{{/if}}" data-action="switchTab" data-tab="knowledge">
-      <i class="fa-solid fa-eye"></i> Solo Visits &amp; Logs
+      <i class="fa-solid fa-eye"></i> Tracking &amp; Witness Sheet
     </button>
     <button type="button" class="hm-tab-btn {{#if isRosterTab}}active{{/if}}" data-action="switchTab" data-tab="roster">
       <i class="fa-solid fa-users"></i> Roster ({{importedCount}}/13)
@@ -23,6 +23,37 @@
   </nav>
 
   <div class="hm-app-body">
+    {{#if pendingMurder}}
+      <div class="hm-opportunity-banner">
+        <div class="hm-opportunity-head">
+          <span><i class="fa-solid fa-dagger"></i> <strong>Murder Opportunity Detected (Manual Move — Round {{pendingMurder.round}})</strong></span>
+          <span class="hm-badge hm-badge-danger">{{pendingMurder.murderRoom}}</span>
+        </div>
+        <p class="hm-detail-line">
+          <strong>{{pendingMurder.killerName}}</strong> (<em>{{pendingMurder.motive}}</em>) is alone &amp; unseen with <strong>{{pendingMurder.victimName}}</strong> in <strong>{{pendingMurder.murderRoom}}</strong>. Murder will not occur unless you confirm it.
+        </p>
+        <div class="hm-form-row" style="margin-top: 0.45rem;">
+          <div class="hm-form-group" style="max-width: 340px;">
+            <label>Retroactive Weapon from Prior Solo Visit</label>
+            <select name="pendingMurderWeapon">
+              <option value="random">Random Eligible Weapon</option>
+              {{#each pendingMurder.candidateWeapons}}
+                <option value="{{id}}">{{name}} (from {{room}})</option>
+              {{/each}}
+            </select>
+          </div>
+          <div class="hm-btn-group">
+            <button type="button" class="hm-btn-primary" data-action="confirmPendingMurder">
+              <i class="fa-solid fa-skull"></i> Commit Murder
+            </button>
+            <button type="button" class="hm-btn-secondary" data-action="dismissPendingMurder">
+              <i class="fa-solid fa-ban"></i> Pass / Not Now
+            </button>
+          </div>
+        </div>
+      </div>
+    {{/if}}
+
     {{#if isSetupTab}}
       <div class="hm-grid-two">
         <div class="hm-card">
@@ -76,7 +107,7 @@
               {{/if}}
             </p>
           {{else}}
-            <p class="hm-muted-text">No killer or weapon is pre-selected. Murder emerges automatically when an active NPC with a prior solo weapon room catches Hintz alone &amp; unseen with no neighbor within 1 move.</p>
+            <p class="hm-muted-text">No killer or weapon is pre-selected. Automated rounds commit emergent murder automatically when an armed suspect catches Hintz alone &amp; unseen; manual GM moves prompt you to confirm or pass.</p>
           {{/if}}
           <label class="hm-cast-item" style="margin-top: 0.45rem;">
             <input type="checkbox" data-action="toggleAutoNpcMove" {{#if autoExecuteNpcMove}}checked{{/if}} />
@@ -86,6 +117,9 @@
             {{#if canAdvanceRound}}
               <button type="button" class="hm-btn-primary" data-action="advanceNpcRound">
                 <i class="fa-solid fa-shoe-prints"></i> Advance NPC Round (R{{nextManorRound}})
+              </button>
+              <button type="button" class="hm-btn-secondary" data-action="advanceManualRound" title="Advance round counter without moving NPCs automatically">
+                <i class="fa-solid fa-forward-step"></i> Next Round (R{{nextManorRound}} Manual)
               </button>
             {{/if}}
             {{#if canAnnounceBody}}
@@ -139,7 +173,10 @@
           <div class="hm-card">
             <div class="hm-card-header">
               <span>{{roomName}}</span>
-              <span class="hm-badge hm-badge-warn">{{floorName}}</span>
+              <div>
+                {{#if isHidingOnly}}<span class="hm-badge hm-badge-danger">Hiding Spot Only</span>{{/if}}
+                <span class="hm-badge hm-badge-warn">{{floorName}}</span>
+              </div>
             </div>
             <div class="hm-weapon-list">
               {{#each items}}
@@ -226,48 +263,260 @@
 
     {{#if isKnowledgeTab}}
       <div class="hm-section-toolbar">
-        <h3><i class="fa-solid fa-eye"></i> Per-Turn NPC Travel, Solo Weapon Rooms &amp; Sightlines</h3>
+        <h3><i class="fa-solid fa-eye"></i> Tracking &amp; Witness Sheet</h3>
         {{#if canAdvanceRound}}
-          <button type="button" class="hm-btn-primary" data-action="advanceNpcRound">
-            <i class="fa-solid fa-shoe-prints"></i> Advance NPC Round (R{{nextManorRound}})
-          </button>
+          <div class="hm-btn-group">
+            <button type="button" class="hm-btn-primary" data-action="advanceNpcRound">
+              <i class="fa-solid fa-shoe-prints"></i> Advance NPC Round (R{{nextManorRound}})
+            </button>
+            <button type="button" class="hm-btn-secondary" data-action="advanceManualRound">
+              <i class="fa-solid fa-forward-step"></i> Next Round (R{{nextManorRound}} Manual)
+            </button>
+          </div>
         {{/if}}
       </div>
 
-      <div class="hm-card-grid">
-        {{#each npcKnowledge}}
-          <div class="hm-card">
-            <div class="hm-card-header">
-              <span>{{name}} ({{role}})</span>
-              <button type="button" class="hm-btn-mini" data-action="shareAlibi" data-npc-id="{{id}}" title="Post statement to Chat">
-                <i class="fa-solid fa-comment-dots"></i> Share
-              </button>
-            </div>
-            <p class="hm-detail-line"><strong>Current:</strong> {{currentRoom}}</p>
-            <p class="hm-detail-line"><strong>Solo Weapon Rooms:</strong> {{soloRooms}}</p>
-            <p class="hm-detail-line"><strong>Visited:</strong> {{roomsVisited}}</p>
-            <p class="hm-detail-line"><strong>Seen:</strong> {{seenTokens}}</p>
+      <div class="hm-tracking-toolbar">
+        <div class="hm-tracking-search-wrap">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <input
+            type="text"
+            class="hm-tracking-search"
+            name="trackingSearch"
+            value="{{trackingSearchQuery}}"
+            placeholder="Search character or room (e.g. Arthur Higgins, Library 1F)..."
+          />
+          {{#if trackingSearchQuery}}
+            <button type="button" class="hm-btn-mini" data-action="clearTrackingSearch" title="Clear search">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          {{/if}}
+        </div>
+
+        <select name="trackingRoundFilter" class="hm-tracking-select">
+          {{#each roundOptions}}
+            <option value="{{value}}" {{#if selected}}selected{{/if}}>{{label}}</option>
+          {{/each}}
+        </select>
+
+        <label class="hm-cast-item" style="flex: 0 0 auto;">
+          <input type="checkbox" data-action="toggleTrackingEntriesOnly" {{#if trackingEntriesOnly}}checked{{/if}} />
+          <span>Room Entries Only</span>
+        </label>
+
+        {{#unless hasSearchQuery}}
+          <div class="hm-btn-group">
+            <button type="button" class="hm-btn-secondary {{#if isRoundsTrackingView}}hm-filter-active{{/if}}" data-action="switchTrackingView" data-view="rounds">
+              <i class="fa-solid fa-table-list"></i> By Round
+            </button>
+            <button type="button" class="hm-btn-secondary {{#if isDossierTrackingView}}hm-filter-active{{/if}}" data-action="switchTrackingView" data-view="dossier">
+              <i class="fa-solid fa-id-card"></i> NPC Dossier
+            </button>
           </div>
-        {{/each}}
+        {{/unless}}
       </div>
 
-      <h3 style="margin-top: 1rem;"><i class="fa-solid fa-clock-rotate-left"></i> Recent GM Turn Log</h3>
-      <div class="hm-log-list">
-        {{#each turnLogs}}
-          <div class="hm-log-entry">
-            <div class="hm-log-title">
-              <span>Round {{round}} &bull; {{actorName}}</span>
-              <span>Space: {{room}}</span>
+      {{#if hasSearchQuery}}
+        <div class="hm-card">
+          <div class="hm-card-header">
+            <span><i class="fa-solid fa-crosshairs"></i> Sightings Matching &ldquo;{{searchResult.query}}&rdquo; ({{searchResult.subjectSightings.length}})</span>
+            <button type="button" class="hm-btn-mini" data-action="clearTrackingSearch">Back to Sheet</button>
+          </div>
+          {{#if searchResult.subjectSightings.length}}
+            <table class="hm-tracking-table">
+              <thead>
+                <tr>
+                  <th style="width: 56px;">Round</th>
+                  <th>Actor &amp; Movement</th>
+                  <th style="width: 82px;">Source</th>
+                  <th>Witnessed By</th>
+                </tr>
+              </thead>
+              <tbody>
+                {{#each searchResult.subjectSightings}}
+                  <tr>
+                    <td><strong>R{{round}}</strong></td>
+                    <td>
+                      {{#if tokenColor}}<span class="hm-token-swatch" style="background: {{tokenColor}};"></span> {{/if}}
+                      <strong>{{actorName}}</strong>: {{movementText}}
+                      {{#if isSoloWeaponVisit}}<span class="hm-badge hm-badge-solo">Solo Weapon Room</span>{{/if}}
+                    </td>
+                    <td>
+                      <span class="hm-badge {{#if isManual}}hm-badge-manual{{else}}hm-badge-warn{{/if}}">{{sourceLabel}}</span>
+                    </td>
+                    <td>
+                      {{#if isUnwitnessed}}
+                        <span class="hm-badge hm-badge-unwitnessed">Unwitnessed</span>
+                      {{else}}
+                        {{witnessesSummary}}
+                      {{/if}}
+                    </td>
+                  </tr>
+                {{/each}}
+              </tbody>
+            </table>
+          {{else}}
+            <p class="hm-muted-text">No movements or room entries matched &ldquo;{{searchResult.query}}&rdquo;.</p>
+          {{/if}}
+
+          {{#if searchResult.asWitnessSightings.length}}
+            <h4 style="margin-top: 0.85rem; margin-bottom: 0.35rem;">What &ldquo;{{searchResult.query}}&rdquo; Witnessed ({{searchResult.asWitnessSightings.length}})</h4>
+            <table class="hm-tracking-table">
+              <thead>
+                <tr>
+                  <th style="width: 56px;">Round</th>
+                  <th>Observer</th>
+                  <th>Observation</th>
+                </tr>
+              </thead>
+              <tbody>
+                {{#each searchResult.asWitnessSightings}}
+                  <tr>
+                    <td><strong>R{{round}}</strong></td>
+                    <td><strong>{{witnessName}}</strong> (in {{witnessRoom}})</td>
+                    <td>{{#if subjectColor}}<span class="hm-token-swatch" style="background: {{subjectColor}};"></span> {{/if}}{{detailText}}</td>
+                  </tr>
+                {{/each}}
+              </tbody>
+            </table>
+          {{/if}}
+        </div>
+      {{/if}}
+
+      {{#if isDossierTrackingView}}
+        <div class="hm-dossier-chips">
+          {{#each trackedCharacters}}
+            <button
+              type="button"
+              class="hm-btn-secondary {{#if selected}}hm-filter-active{{/if}}"
+              data-action="selectTrackingActor"
+              data-actor-key="{{actorKey}}"
+            >
+              {{#if tokenColor}}<span class="hm-token-swatch" style="background: {{tokenColor}};"></span> {{/if}}{{name}}
+            </button>
+          {{/each}}
+        </div>
+
+        {{#if selectedDossier}}
+          <div class="hm-card" style="margin-top: 0.6rem;">
+            <div class="hm-card-header">
+              <span>
+                {{#if selectedDossier.tokenColor}}<span class="hm-token-swatch" style="background: {{selectedDossier.tokenColor}};"></span> {{/if}}
+                {{selectedDossier.name}} ({{selectedDossier.role}})
+              </span>
+              <button type="button" class="hm-btn-mini" data-action="shareAlibi" data-actor-key="{{selectedDossier.actorKey}}" title="Post statement to Chat">
+                <i class="fa-solid fa-comment-dots"></i> Share Statement
+              </button>
             </div>
-            <div class="hm-log-body">
-              Sightlines: {{#if visibleTokenNames}}{{visibleTokenNames}}{{else}}None{{/if}}
-              {{#if moveReason}} &bull; <em>{{moveReason}}</em>{{/if}}
+            <p class="hm-detail-line"><strong>Current Room:</strong> {{selectedDossier.currentRoom}} &bull; <strong>Solo Weapon Rooms:</strong> {{selectedDossier.soloVisitsText}}</p>
+            <p class="hm-detail-line"><strong>Rooms Visited:</strong> {{selectedDossier.roomsVisitedText}}</p>
+
+            <table class="hm-tracking-table" style="margin-top: 0.55rem;">
+              <thead>
+                <tr>
+                  <th style="width: 56px;">Round</th>
+                  <th>Travel</th>
+                  <th>What They Witnessed</th>
+                  <th>Who Witnessed Them</th>
+                </tr>
+              </thead>
+              <tbody>
+                {{#each selectedDossier.rounds}}
+                  <tr>
+                    <td><strong>R{{round}}</strong></td>
+                    <td>
+                      {{#each moves}}
+                        <div>
+                          {{summary}}
+                          <span class="hm-badge {{#if isManual}}hm-badge-manual{{else}}hm-badge-warn{{/if}}">{{sourceLabel}}</span>
+                          {{#if isSoloWeaponVisit}}<span class="hm-badge hm-badge-solo">Solo</span>{{/if}}
+                        </div>
+                      {{else}}
+                        <span class="hm-muted-text">No movement logged</span>
+                      {{/each}}
+                    </td>
+                    <td>
+                      {{#each witnessedList}}
+                        <div>{{text}}</div>
+                      {{else}}
+                        <span class="hm-muted-text">None</span>
+                      {{/each}}
+                    </td>
+                    <td>
+                      {{#each witnessedByList}}
+                        <div>{{this}}</div>
+                      {{else}}
+                        <span class="hm-badge hm-badge-unwitnessed">Unwitnessed</span>
+                      {{/each}}
+                    </td>
+                  </tr>
+                {{else}}
+                  <tr><td colspan="4" class="hm-muted-text">No tracking history recorded yet. Start a mystery round first.</td></tr>
+                {{/each}}
+              </tbody>
+            </table>
+          </div>
+        {{/if}}
+      {{/if}}
+
+      {{#if isRoundsTrackingView}}
+        {{#each roundMatrix}}
+          <div class="hm-card" style="margin-bottom: 0.65rem;">
+            <div class="hm-card-header">
+              <span><i class="fa-solid fa-clock"></i> Round {{round}}</span>
+              <span class="hm-muted-text">{{rows.length}} character(s)</span>
             </div>
+            <table class="hm-tracking-table">
+              <thead>
+                <tr>
+                  <th style="width: 175px;">Character</th>
+                  <th>Move / Location</th>
+                  <th>Witnessed This Round</th>
+                  <th style="width: 170px;">Seen By</th>
+                </tr>
+              </thead>
+              <tbody>
+                {{#each rows}}
+                  <tr>
+                    <td>
+                      <button type="button" class="hm-link-btn" data-action="selectTrackingActor" data-actor-key="{{actorKey}}" title="Open full dossier">
+                        {{#if tokenColor}}<span class="hm-token-swatch" style="background: {{tokenColor}};"></span> {{/if}}{{name}}
+                      </button>
+                    </td>
+                    <td>
+                      {{#each moves}}
+                        <div>
+                          {{summary}}
+                          <span class="hm-badge {{#if isManual}}hm-badge-manual{{else}}hm-badge-warn{{/if}}">{{sourceLabel}}</span>
+                          {{#if isSoloWeaponVisit}}<span class="hm-badge hm-badge-solo">Solo</span>{{/if}}
+                        </div>
+                      {{/each}}
+                    </td>
+                    <td>
+                      {{#each witnessedList}}
+                        <div>{{text}}</div>
+                      {{else}}
+                        <span class="hm-muted-text">None</span>
+                      {{/each}}
+                    </td>
+                    <td>
+                      {{#if isUnwitnessed}}
+                        <span class="hm-badge hm-badge-unwitnessed">Unwitnessed</span>
+                      {{else}}
+                        {{#each witnessedByList}}
+                          <div>{{this}}</div>
+                        {{/each}}
+                      {{/if}}
+                    </td>
+                  </tr>
+                {{/each}}
+              </tbody>
+            </table>
           </div>
         {{else}}
-          <p class="hm-muted-text">No turn snapshots recorded yet.</p>
+          <p class="hm-muted-text">No tracking entries recorded yet. Start a mystery round to begin tracking.</p>
         {{/each}}
-      </div>
+      {{/if}}
     {{/if}}
 
     {{#if isRosterTab}}

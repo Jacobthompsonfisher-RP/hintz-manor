@@ -188,9 +188,12 @@ export class Engine {
               roomItems: this.buildDefaultRoomItems(),
               soloVisits: [],
               turnLogs: [],
+              trackingEvents: [],
               lastRoundRooms: {},
               manorRound: 0,
               lastExecutedCombatRound: null,
+              pendingMurderOpportunity: null,
+              dismissedMurderKey: null,
               solution: null
             }
           }
@@ -228,9 +231,12 @@ export class Engine {
       roomItems: this.buildDefaultRoomItems(),
       soloVisits: [],
       turnLogs: [],
+      trackingEvents: [],
       lastRoundRooms: {},
       manorRound: 0,
       lastExecutedCombatRound: null,
+      pendingMurderOpportunity: null,
+      dismissedMurderKey: null,
       solution: null,
       ...data
     });
@@ -366,15 +372,19 @@ export class Engine {
 
       const { motives, alliances, rivalries } = this.rollMotivesAndRelationships(chosenActive);
 
-      // Reset item statuses back to available (preserving custom item names if requested)
-      let nextItems = preserveCustomItems && currentGM.roomItems ? foundry.utils.deepClone(currentGM.roomItems) : this.buildDefaultRoomItems();
-      for (const [roomName, items] of Object.entries(nextItems)) {
-        nextItems[roomName] = (items || [])
-          .filter(it => it.status !== 'hidden_murder_weapon')
-          .map(it => ({ ...it, status: 'available', originRoom: roomName }));
-      }
-      // Ensure every weapon-eligible room is represented
+      // Reset item statuses back to available (preserving custom item names only on weapon-eligible Clue rooms)
       const defaults = this.buildDefaultRoomItems();
+      const weaponEligibleSet = new Set(this.getWeaponEligibleRoomNames());
+      let nextItems = {};
+      if (preserveCustomItems && currentGM.roomItems) {
+        const cloned = foundry.utils.deepClone(currentGM.roomItems);
+        for (const [roomName, items] of Object.entries(cloned)) {
+          if (!weaponEligibleSet.has(roomName)) continue;
+          nextItems[roomName] = (items || [])
+            .filter(it => it.status !== 'hidden_murder_weapon')
+            .map(it => ({ ...it, status: 'available', originRoom: roomName }));
+        }
+      }
       for (const [roomName, defItems] of Object.entries(defaults)) {
         if (!nextItems[roomName]) nextItems[roomName] = defItems;
       }
@@ -388,9 +398,12 @@ export class Engine {
         roomItems: nextItems,
         soloVisits: [],
         turnLogs: [],
+        trackingEvents: [],
         lastRoundRooms: {},
         manorRound: 1,
         lastExecutedCombatRound: null,
+        pendingMurderOpportunity: null,
+        dismissedMurderKey: null,
         solution: null
       });
 
@@ -409,16 +422,18 @@ export class Engine {
 
     const manorScene = this.#findManorScene();
     if (manorScene) {
+      await Importer.setCoatCheckBackDoorLocked(manorScene, true);
       await Importer.syncActiveCastTokens(manorScene, syncedActiveIds, { notify: false });
       await this._enqueue(async () => {
         const gmState = await this.getGMState();
         gmState.lastRoundRooms = this.#captureSceneTokenRooms(manorScene);
+        this.#seedInitialTrackingEvents(gmState, manorScene);
         await this.saveGMState(gmState);
       });
     }
 
-    // Evaluate initial placements in case tokens already stand alone in rooms
-    await this.evaluateTurnEvents();
+    // Evaluate initial placements cleanly without auto-committing murder
+    await this.evaluateTurnEvents({ source: 'manual' });
   }
 
   /**
@@ -438,30 +453,35 @@ export class Engine {
   }
 
   /**
-   * Resets the mystery back to SETUP mode.
+   * Resets the mystery back to SETUP mode, locks the Coat Check back room, and returns all NPCs to Dining Room.
    */
   static async resetMystery() {
     if (!game.user.isGM) return;
 
+    let resetActiveIds = [];
     await this._enqueue(async () => {
       const gmState = await this.getGMState();
+      resetActiveIds = gmState.activeNpcIds || NPC_ROSTER.filter(n => n.id !== 'lord-hintz').map(n => n.id);
       const freshItems = this.buildDefaultRoomItems();
       await this.saveGMState({
         phase: HINTZ_MANOR.PHASES.SETUP,
-        activeNpcIds: gmState.activeNpcIds || NPC_ROSTER.filter(n => n.id !== 'lord-hintz').map(n => n.id),
+        activeNpcIds: resetActiveIds,
         motives: null,
         alliances: [],
         rivalries: [],
         roomItems: freshItems,
         soloVisits: [],
         turnLogs: [],
+        trackingEvents: [],
         lastRoundRooms: {},
         manorRound: 0,
         lastExecutedCombatRound: null,
+        pendingMurderOpportunity: null,
+        dismissedMurderKey: null,
         solution: null
       });
 
-      const activeSet = new Set(gmState.activeNpcIds || []);
+      const activeSet = new Set(resetActiveIds);
       await this.savePublicState({
         status: HINTZ_MANOR.PUBLIC_STATUS.SETUP,
         rooms: this.getWeaponEligibleRoomNames(),
@@ -476,6 +496,19 @@ export class Engine {
         playerWitnessLogs: []
       });
     });
+
+    Hooks?.callAll?.('hintzManorMurderOpportunityChanged', null);
+
+    const manorScene = this.#findManorScene();
+    if (manorScene) {
+      this._suppressTokenHook = true;
+      try {
+        await Importer.setCoatCheckBackDoorLocked(manorScene, true);
+        await Importer.returnNPCTokensToStartingRooms(manorScene, resetActiveIds);
+      } finally {
+        this._suppressTokenHook = false;
+      }
+    }
   }
 
   // --- SCAVENGER HUNT & EDITABLE ROOM WEAPONS ---
@@ -590,7 +623,7 @@ export class Engine {
         };
 
     const isSurfaceRegion = (name) => !name || name.toLowerCase().startsWith('unnamed') || name.endsWith('Floor Surface');
-    const isEligible = (name) => Boolean(MANOR_SPACES.find(s => s.name === name)?.weaponEligible);
+    const isDedicatedRoom = (name) => !TRANSIT_SPACES.includes(name);
 
     // 1. Test Scene Regions across all levels filtered to matching floor elevation
     const regionEntries = activeScene?.regions
@@ -628,7 +661,7 @@ export class Engine {
         if (inside) hits.push(regionName);
       }
       if (hits.length > 0) {
-        return hits.find(isEligible) || hits[0];
+        return hits.find(isDedicatedRoom) || hits[0];
       }
     }
 
@@ -649,7 +682,7 @@ export class Engine {
       }
     }
     if (spaceHits.length > 0) {
-      return spaceHits.find(isEligible) || spaceHits[0];
+      return spaceHits.find(isDedicatedRoom) || spaceHits[0];
     }
 
     // 3. Fallback to V14 TokenDocument.regions matching floor elevation
@@ -663,7 +696,7 @@ export class Engine {
         }
         names.push(name);
       }
-      const preferred = names.find(isEligible) || names[0];
+      const preferred = names.find(isDedicatedRoom) || names[0];
       if (preferred) return preferred;
     }
 
@@ -925,89 +958,559 @@ export class Engine {
     return path && path.length > 1 ? path[1] : null;
   }
 
-  // --- TURN SNAPSHOTS, EMERGENT MURDER & WEAPON HIDING ---
+  // --- TURN SNAPSHOTS, BIDIRECTIONAL TRACKING, EMERGENT MURDER & WEAPON HIDING ---
 
   /**
-   * Records a turn or movement snapshot and updates redacted player witness logs.
+   * Returns a stable tracking key for any token ('npcId' for roster NPCs, 'player:<tokenId>' for PCs).
+   * @param {TokenDocument|Token} tokenOrDoc
+   * @returns {string}
+   */
+  static getActorKeyForToken(tokenOrDoc) {
+    const doc = tokenOrDoc?.document || tokenOrDoc;
+    const npcId = this.getNpcIdForToken(doc);
+    if (npcId) return npcId;
+    if (this.isPlayerToken(doc)) return `player:${doc?.id || doc?.name || 'pc'}`;
+    return `token:${doc?.id || doc?.name || 'unknown'}`;
+  }
+
+  /**
+   * Resolves a token's UI display color from its roster entry or token tint.
+   * @param {TokenDocument} doc
+   * @returns {string|null}
+   */
+  static #resolveTokenDisplayColor(doc) {
+    const npcId = this.getNpcIdForToken(doc);
+    const npc = npcId ? NPC_ROSTER.find(n => n.id === npcId) : null;
+    if (npc?.tokenColor) return npc.tokenColor;
+    const tint = doc?.texture?.tint;
+    if (typeof tint === 'string' && tint.toLowerCase() !== '#ffffff') return tint;
+    return this.isPlayerToken(doc) ? '#51cf66' : null;
+  }
+
+  /**
+   * Builds a compact witness/observed-actor descriptor.
+   */
+  static #buildWitnessDescriptor(observerDoc, observerRoom, how = 'sightline') {
+    return {
+      actorKey: this.getActorKeyForToken(observerDoc),
+      tokenId: observerDoc.id,
+      name: observerDoc.name || 'Unknown',
+      room: observerRoom,
+      how,
+      isPlayer: this.isPlayerToken(observerDoc)
+    };
+  }
+
+  /**
+   * Merges descriptor objects uniquely by tokenId/actorKey.
+   */
+  static #mergeDescriptors(existing = [], additions = []) {
+    const map = new Map();
+    for (const item of existing || []) {
+      const key = item.tokenId || item.actorKey || item.name;
+      map.set(key, { ...item });
+    }
+    for (const item of additions || []) {
+      const key = item.tokenId || item.actorKey || item.name;
+      const prev = map.get(key);
+      if (!prev || (prev.how !== 'co_occupant' && item.how === 'co_occupant')) {
+        map.set(key, { ...item });
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  /**
+   * Revokes same-round provisional solo weapon visits for any NPCs who became co-occupied or seen during that round.
+   */
+  static #revokeProvisionalSoloVisitsForWitnessed(gmState, round, witnessedDocs = []) {
+    if (!gmState || !Array.isArray(witnessedDocs) || witnessedDocs.length === 0) return;
+    const revokeKeys = new Set();
+    for (const doc of witnessedDocs) {
+      const npcId = this.getNpcIdForToken(doc);
+      if (npcId && npcId !== 'lord-hintz') revokeKeys.add(npcId);
+    }
+    if (revokeKeys.size === 0) return;
+
+    if (Array.isArray(gmState.soloVisits)) {
+      gmState.soloVisits = gmState.soloVisits.filter(
+        v => !(v.round === round && v.provisionalManual === true && revokeKeys.has(v.npcId))
+      );
+    }
+    if (Array.isArray(gmState.trackingEvents)) {
+      for (const ev of gmState.trackingEvents) {
+        if (ev.round === round && revokeKeys.has(ev.actorKey) && ev.isSoloWeaponVisit) {
+          ev.isSoloWeaponVisit = false;
+        }
+      }
+    }
+  }
+
+  /**
+   * Marks Round 1 starting locations and initial mutual sightings when startMystery begins.
+   */
+  static #seedInitialTrackingEvents(gmState, scene = canvas?.scene) {
+    if (!gmState || !scene) return;
+    const round = this.getCurrentRound(gmState);
+    gmState.trackingEvents = gmState.trackingEvents || [];
+    gmState.turnLogs = gmState.turnLogs || [];
+
+    for (const doc of this.getSceneTokenDocs(scene)) {
+      if (!doc || doc.hidden) continue;
+      const room = this.getRoomAt(doc, scene);
+      const coOccupants = this.getTokensInRoom(room, doc.id, scene);
+      const coIds = new Set(coOccupants.map(t => t.id));
+      const visibleTokens = this.getVisibleTokensFor(doc, scene);
+      const observedMap = new Map();
+      for (const t of coOccupants) {
+        observedMap.set(t.id, this.#buildWitnessDescriptor(t, room, 'co_occupant'));
+      }
+      for (const t of visibleTokens) {
+        if (!observedMap.has(t.id)) {
+          observedMap.set(t.id, this.#buildWitnessDescriptor(t, this.getRoomAt(t, scene), 'sightline'));
+        }
+      }
+      const witnesses = Array.from(observedMap.values());
+      const isNPC = !this.isPlayerToken(doc);
+      const event = {
+        id: foundry.utils.randomID(),
+        timestamp: Date.now(),
+        round,
+        source: isNPC ? 'setup' : 'player',
+        actorKey: this.getActorKeyForToken(doc),
+        tokenId: doc.id,
+        actorName: doc.name || 'Unknown',
+        tokenColor: this.#resolveTokenDisplayColor(doc),
+        isNPC,
+        action: 'started',
+        fromRoom: null,
+        viaHallway: null,
+        toRoom: room,
+        isSoloWeaponVisit: false,
+        destWitnesses: witnesses,
+        transitWitnesses: [],
+        observedActors: witnesses
+      };
+      gmState.trackingEvents.push(event);
+      gmState.turnLogs.push({
+        id: event.id,
+        timestamp: event.timestamp,
+        round,
+        turn: 0,
+        tokenId: doc.id,
+        actorName: event.actorName,
+        room,
+        viaHallway: null,
+        moveReason: `Started Round ${round} in ${room}`,
+        visibleTokenNames: witnesses.map(w => w.name),
+        coOccupantNames: Array.from(coIds).map(id => coOccupants.find(t => t.id === id)?.name).filter(Boolean),
+        isNPC
+      });
+    }
+  }
+
+  /**
+   * Appends tracking event + legacy turnLog summary, capping both at 2,500 entries.
+   */
+  static #pushTrackingAndTurnLog(gmState, event, moveReason = '') {
+    gmState.trackingEvents = gmState.trackingEvents || [];
+    gmState.turnLogs = gmState.turnLogs || [];
+
+    gmState.trackingEvents.push(event);
+    if (gmState.trackingEvents.length > 2500) {
+      gmState.trackingEvents.splice(0, gmState.trackingEvents.length - 2500);
+    }
+
+    gmState.turnLogs.push({
+      id: event.id,
+      timestamp: event.timestamp,
+      round: event.round,
+      turn: game?.combat?.turn || 0,
+      tokenId: event.tokenId,
+      actorName: event.actorName,
+      room: event.toRoom,
+      viaHallway: event.viaHallway,
+      moveReason:
+        moveReason ||
+        (event.action === 'entered'
+          ? `Entered ${event.toRoom}${event.fromRoom ? ` from ${event.fromRoom}` : ''}${event.source === 'gm_manual' ? ' (GM Manual)' : ''}`
+          : `${event.action === 'started' ? 'Started' : 'Lingered'} in ${event.toRoom}`),
+      visibleTokenNames: (event.observedActors || []).map(w => w.name),
+      coOccupantNames: (event.destWitnesses || []).filter(w => w.how === 'co_occupant').map(w => w.name),
+      isNPC: event.isNPC
+    });
+    if (gmState.turnLogs.length > 2500) {
+      gmState.turnLogs.splice(0, gmState.turnLogs.length - 2500);
+    }
+  }
+
+  /**
+   * Records a turn or movement snapshot (with same-room nudge debouncing & bidirectional witness logging)
+   * and updates redacted player witness logs.
    * @param {Combatant|TokenDocument} entity
+   * @param {Object} [options]
+   * @param {'auto'|'manual'} [options.source='manual']
    * @returns {Promise<Object|null>}
    */
-  static async recordTurnSnapshot(entity) {
+  static async recordTurnSnapshot(entity, { source = 'manual' } = {}) {
     if (!game.user.isGM || !canvas?.ready) return null;
 
     return this._enqueue(async () => {
       const tokenDoc = entity?.token || entity;
-      if (!tokenDoc) return null;
+      if (!tokenDoc || tokenDoc.hidden) return null;
 
       const gmState = await this.getGMState();
-      const currentRoom = this.getRoomAt(tokenDoc);
+      const scene = tokenDoc.parent || canvas?.scene;
+      const currentRoom = this.getRoomAt(tokenDoc, scene);
+      gmState.lastRoundRooms = gmState.lastRoundRooms || {};
+      const prevRoom = gmState.lastRoundRooms[tokenDoc.id] ?? null;
+      gmState.lastRoundRooms[tokenDoc.id] = currentRoom;
+
+      const isActivePhase =
+        gmState.phase === HINTZ_MANOR.PHASES.PRE_MURDER ||
+        gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING ||
+        gmState.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED;
+      if (!isActivePhase) {
+        await this.saveGMState(gmState);
+        return null;
+      }
+
       const round = this.getCurrentRound(gmState);
-      const turn = game.combat?.turn || 0;
-      const visibleTokens = this.getVisibleTokensFor(tokenDoc);
-      const coOccupants = this.getTokensInRoom(currentRoom, tokenDoc.id);
+      const coOccupants = this.getTokensInRoom(currentRoom, tokenDoc.id, scene);
+      const coIds = new Set(coOccupants.map(t => t.id));
+      const visibleTokens = this.getVisibleTokensFor(tokenDoc, scene);
       const isNPC = !this.isPlayerToken(tokenDoc);
 
-      const logEntry = {
-        id: foundry.utils.randomID(),
-        timestamp: Date.now(),
-        round,
-        turn,
-        tokenId: tokenDoc.id,
-        actorName: tokenDoc.name || 'Unknown',
-        room: currentRoom,
-        visibleTokenNames: visibleTokens.map(t => t.name),
-        coOccupantNames: coOccupants.map(t => t.name),
-        isNPC
-      };
+      const observerMap = new Map();
+      const allObserverDocs = [];
+      for (const t of coOccupants) {
+        observerMap.set(t.id, this.#buildWitnessDescriptor(t, currentRoom, 'co_occupant'));
+        allObserverDocs.push(t);
+      }
+      for (const t of visibleTokens) {
+        if (!observerMap.has(t.id)) {
+          observerMap.set(t.id, this.#buildWitnessDescriptor(t, this.getRoomAt(t, scene), 'sightline'));
+          allObserverDocs.push(t);
+        }
+      }
+      const witnesses = Array.from(observerMap.values());
 
-      const logs = gmState.turnLogs || [];
-      logs.push(logEntry);
-      if (logs.length > 200) logs.splice(0, logs.length - 200);
-      gmState.turnLogs = logs;
+      if (allObserverDocs.length > 0) {
+        this.#revokeProvisionalSoloVisitsForWitnessed(gmState, round, [tokenDoc, ...allObserverDocs]);
+      }
+
+      const eventSource = !isNPC ? 'player' : (source === 'auto' ? 'auto' : 'gm_manual');
+      gmState.trackingEvents = gmState.trackingEvents || [];
+      gmState.turnLogs = gmState.turnLogs || [];
+
+      // Same-room grid nudge debounce: merge newly opened sightlines into the existing round event
+      let latestSameRoom = null;
+      if (prevRoom === currentRoom) {
+        for (let i = gmState.trackingEvents.length - 1; i >= 0; i--) {
+          const ev = gmState.trackingEvents[i];
+          if (ev.tokenId === tokenDoc.id && ev.round === round && ev.toRoom === currentRoom) {
+            latestSameRoom = ev;
+            break;
+          }
+        }
+      }
+
+      let recordedEvent;
+      if (latestSameRoom) {
+        latestSameRoom.timestamp = Date.now();
+        latestSameRoom.destWitnesses = this.#mergeDescriptors(latestSameRoom.destWitnesses, witnesses);
+        latestSameRoom.observedActors = this.#mergeDescriptors(latestSameRoom.observedActors, witnesses);
+        const matchingLog = gmState.turnLogs.find(l => l.id === latestSameRoom.id);
+        if (matchingLog) {
+          matchingLog.visibleTokenNames = latestSameRoom.observedActors.map(w => w.name);
+          matchingLog.coOccupantNames = latestSameRoom.destWitnesses.filter(w => w.how === 'co_occupant').map(w => w.name);
+        }
+        recordedEvent = latestSameRoom;
+      } else {
+        const action = prevRoom && prevRoom !== currentRoom ? 'entered' : 'lingered';
+        recordedEvent = {
+          id: foundry.utils.randomID(),
+          timestamp: Date.now(),
+          round,
+          source: eventSource,
+          actorKey: this.getActorKeyForToken(tokenDoc),
+          tokenId: tokenDoc.id,
+          actorName: tokenDoc.name || 'Unknown',
+          tokenColor: this.#resolveTokenDisplayColor(tokenDoc),
+          isNPC,
+          action,
+          fromRoom: prevRoom,
+          viaHallway: null,
+          toRoom: currentRoom,
+          isSoloWeaponVisit: false,
+          destWitnesses: witnesses,
+          transitWitnesses: [],
+          observedActors: witnesses
+        };
+        this.#pushTrackingAndTurnLog(gmState, recordedEvent);
+      }
+
       await this.saveGMState(gmState);
 
       const witnessedByPlayer =
         !isNPC ||
-        visibleTokens.some(t => this.isPlayerToken(t)) ||
-        coOccupants.some(t => this.isPlayerToken(t));
+        coOccupants.some(t => this.isPlayerToken(t)) ||
+        visibleTokens.some(t => this.isPlayerToken(t));
 
-      if (witnessedByPlayer) {
+      if (witnessedByPlayer && !latestSameRoom) {
         const publicState = this.getPublicState();
         const witnessLogs = publicState.playerWitnessLogs || [];
         witnessLogs.push({
           round,
-          actorName: logEntry.actorName,
+          actorName: recordedEvent.actorName,
           room: currentRoom,
-          witnesses: logEntry.visibleTokenNames.join(', ') || 'None in sight'
+          witnesses: witnesses.map(w => w.name).join(', ') || 'None in sight'
         });
-        if (witnessLogs.length > 100) witnessLogs.splice(0, witnessLogs.length - 100);
+        if (witnessLogs.length > 250) witnessLogs.splice(0, witnessLogs.length - 250);
         publicState.playerWitnessLogs = witnessLogs;
         await this.savePublicState(publicState);
       }
 
-      return logEntry;
+      return recordedEvent;
+    });
+  }
+
+  /**
+   * Advances the mystery round manually without running Foundry Combat or AI NPC movement.
+   * Finalizes any prior-round provisional solo weapon visits and opens a clean new round for manual tracking.
+   * @returns {Promise<{round: number}>}
+   */
+  static async advanceManualRound() {
+    if (!game.user?.isGM) return { round: 0 };
+
+    return this._enqueue(async () => {
+      const gmState = await this.getGMState();
+      const nextRound = this.getCurrentRound(gmState) + 1;
+      gmState.manorRound = nextRound;
+
+      for (const v of gmState.soloVisits || []) {
+        if (v.provisionalManual) delete v.provisionalManual;
+      }
+
+      const manorScene = canvas?.scene || this.#findManorScene();
+      if (manorScene) {
+        gmState.lastRoundRooms = this.#captureSceneTokenRooms(manorScene);
+      }
+
+      await this.saveGMState(gmState);
+      await this.#evaluateTurnEventsInternal(gmState, { source: 'manual' });
+      return { round: nextRound };
     });
   }
 
   /**
    * Core emergent Clue evaluator:
-   * 1. Records solo unseen visits in weapon-eligible rooms for all active NPCs.
-   * 2. In PRE_MURDER, checks if exactly 1 active NPC is alone & unseen with Hintz AND no third party
-   *    occupies any immediately adjoining space ("peeking out doorway") AND the NPC previously visited
-   *    an un-looted weapon room alone. If so, commits the murder retroactively selecting a candidate weapon!
-   * 3. In WEAPON_HIDING, checks when the killer is alone & unseen in another weapon-eligible room to hide the weapon.
-   * 4. Checks if any third party discovers Hintz's body.
+   * - source: 'auto' (executeNPCRound) commits emergent murder automatically when conditions hold.
+   * - source: 'manual' (manual GM/player drag or manual round) NEVER auto-commits murder; instead
+   *   raises a non-modal GM Murder Opportunity prompt & banner with weapon choice.
+   * @param {Object} [options]
+   * @param {'auto'|'manual'} [options.source='manual']
    */
-  static async evaluateTurnEvents() {
+  static async evaluateTurnEvents({ source = 'manual' } = {}) {
     if (!game.user.isGM || !canvas?.ready) return null;
 
     return this._enqueue(async () => {
       const gmState = await this.getGMState();
-      return await this.#evaluateTurnEventsInternal(gmState);
+      return await this.#evaluateTurnEventsInternal(gmState, { source });
     });
   }
 
-  static async #evaluateTurnEventsInternal(gmState) {
+  /**
+   * Evaluates whether Lord Hintz is currently exposed to an eligible emergent murder opportunity.
+   */
+  static #detectMurderOpportunity(gmState, round, activeSet, spaceLookup, adjMap) {
+    const hintzToken = this.findTokenForNPC('lord-hintz', 'Lord Reginald Hintz');
+    const hintzDoc = hintzToken?.document || hintzToken;
+    if (!hintzDoc || hintzDoc.hidden) return null;
+
+    const hintzRoom = this.getRoomAt(hintzDoc);
+    // Bathrooms, transit halls, Coat Check Back Room, and Corridor are never valid murder rooms
+    if (!spaceLookup.get(hintzRoom)?.weaponEligible) return null;
+
+    const roomOccupants = this.getTokensInRoom(hintzRoom, hintzDoc.id).filter(
+      t => !this.isPlayerToken(t)
+    );
+    const allInRoom = this.getTokensInRoom(hintzRoom, hintzDoc.id);
+    if (allInRoom.length !== 1 || roomOccupants.length !== 1) return null;
+
+    const candidateToken = roomOccupants[0];
+    const candidateId = this.getNpcIdForToken(candidateToken);
+    const isEligibleNpc =
+      candidateId &&
+      candidateId !== 'lord-hintz' &&
+      (activeSet.size === 0 || activeSet.has(candidateId));
+    if (!isEligibleNpc) return null;
+
+    const sightWitnesses = new Set([
+      ...this.getVisibleTokensFor(candidateToken).map(t => t.id),
+      ...this.getVisibleTokensFor(hintzDoc).map(t => t.id)
+    ]);
+    sightWitnesses.delete(candidateToken.id);
+    sightWitnesses.delete(hintzDoc.id);
+    if (sightWitnesses.size > 0) return null;
+
+    const adjoiningSpaces = adjMap.get(hintzRoom) || new Set();
+    const nearbyTokens = this.getSceneTokenDocs(canvas.scene).filter(t => {
+      if (t.id === candidateToken.id || t.id === hintzDoc.id || t.hidden) return false;
+      return adjoiningSpaces.has(this.getRoomAt(t));
+    });
+    if (nearbyTokens.length > 0) return null;
+
+    const priorRooms = new Set(
+      (gmState.soloVisits || [])
+        .filter(v => v.npcId === candidateId && (v.round < round || v.room !== hintzRoom))
+        .map(v => v.room)
+    );
+
+    const candidateWeapons = [];
+    for (const rName of priorRooms) {
+      for (const item of gmState.roomItems?.[rName] || []) {
+        if (item.status === 'available') {
+          candidateWeapons.push({ id: item.id, name: item.name, room: rName });
+        }
+      }
+    }
+    if (candidateWeapons.length === 0) return null;
+
+    const motiveInfo = gmState.motives?.[candidateId] || { motive: 'Hidden Grudge', secret: '' };
+    return {
+      key: `${round}:${candidateId}:${hintzRoom}`,
+      killerId: candidateId,
+      killerName: candidateToken.name,
+      victimId: 'lord-hintz',
+      victimName: hintzDoc.name,
+      murderRoom: hintzRoom,
+      round,
+      motive: motiveInfo.motive,
+      motiveSecret: motiveInfo.secret || '',
+      candidateWeapons
+    };
+  }
+
+  /**
+   * Commits a verified murder opportunity into gmState.solution and whispers the GM Secret alert.
+   */
+  static async #commitMurderSolution(gmState, opportunity, chosenWeaponSpec = null) {
+    const pool = opportunity?.candidateWeapons || [];
+    if (pool.length === 0) return null;
+
+    const picked = chosenWeaponSpec || pool[Math.floor(Math.random() * pool.length)];
+    const liveItem = (gmState.roomItems?.[picked.room] || []).find(
+      it => it.id === picked.id && it.status === 'available'
+    );
+    if (!liveItem) return null;
+
+    liveItem.status = 'taken_for_murder';
+
+    const solution = {
+      killerId: opportunity.killerId,
+      killerName: opportunity.killerName,
+      victimId: opportunity.victimId,
+      victimName: opportunity.victimName,
+      weapon: liveItem.name,
+      originRoom: picked.room,
+      murderRoom: opportunity.murderRoom,
+      murderRound: opportunity.round,
+      hiddenRoom: null,
+      hiddenRound: null,
+      bodyDiscovered: false,
+      killerDetourUsed: false,
+      motive: opportunity.motive || 'Hidden Grudge'
+    };
+
+    gmState.phase = HINTZ_MANOR.PHASES.WEAPON_HIDING;
+    gmState.solution = solution;
+    gmState.pendingMurderOpportunity = null;
+    gmState.dismissedMurderKey = null;
+    await this.saveGMState(gmState);
+
+    Hooks?.callAll?.('hintzManorMurderOpportunityChanged', null);
+
+    try {
+      const hintzToken = this.findTokenForNPC('lord-hintz', 'Lord Reginald Hintz');
+      const hintzDoc = hintzToken?.document || hintzToken;
+      const hintzActor = hintzDoc?.actor || (hintzDoc?.actorId ? game.actors?.get?.(hintzDoc.actorId) : null);
+      await hintzActor?.toggleStatusEffect?.('dead', { active: true, overlay: true });
+    } catch (err) {
+      console.warn(`${HINTZ_MANOR.TITLE} | Could not toggle dead overlay:`, err);
+    }
+
+    const gmIds = game.users.filter(u => u.isGM).map(u => u.id);
+    await ChatMessage.create({
+      whisper: gmIds,
+      speaker: { alias: `${HINTZ_MANOR.TITLE} (GM Secret)` },
+      content: `<div class="hm-chat-alert"><strong><i class="fa-solid fa-mask"></i> [GM SECRET] Emergent Murder Committed!</strong><br/><strong>Killer:</strong> ${solution.killerName} (<em>${solution.motive}</em>)<br/><strong>Weapon:</strong> ${solution.weapon} (retroactively taken from <strong>${solution.originRoom}</strong>)<br/><strong>Crime Scene:</strong> ${solution.murderRoom} (Round ${solution.murderRound})<br/><em>Next turn, ${solution.killerName} will seek an empty room or bathroom to hide the ${solution.weapon} when unseen.</em></div>`
+    });
+
+    return solution;
+  }
+
+  /**
+   * GM confirmation for a pending manual-move Murder Opportunity. Re-validates live token isolation first.
+   * @param {Object} [options]
+   * @param {string} [options.itemId='random']
+   * @returns {Promise<Object|null>}
+   */
+  static async confirmPendingMurder({ itemId = 'random' } = {}) {
+    if (!game.user?.isGM) return null;
+
+    return this._enqueue(async () => {
+      const gmState = await this.getGMState();
+      if (gmState.phase !== HINTZ_MANOR.PHASES.PRE_MURDER || gmState.solution) {
+        gmState.pendingMurderOpportunity = null;
+        await this.saveGMState(gmState);
+        Hooks?.callAll?.('hintzManorMurderOpportunityChanged', null);
+        return null;
+      }
+
+      const round = this.getCurrentRound(gmState);
+      const activeSet = new Set(gmState.activeNpcIds || []);
+      const spaceLookup = new Map(MANOR_SPACES.map(s => [s.name, s]));
+      const adjMap = this.buildAdjacencyMap();
+      const liveOpportunity = this.#detectMurderOpportunity(gmState, round, activeSet, spaceLookup, adjMap);
+
+      if (!liveOpportunity) {
+        gmState.pendingMurderOpportunity = null;
+        await this.saveGMState(gmState);
+        Hooks?.callAll?.('hintzManorMurderOpportunityChanged', null);
+        ui.notifications?.warn?.(
+          `${HINTZ_MANOR.TITLE}: Murder opportunity is no longer valid (a witness arrived or tokens moved).`
+        );
+        return null;
+      }
+
+      const chosen =
+        itemId && itemId !== 'random'
+          ? liveOpportunity.candidateWeapons.find(cw => cw.id === itemId) || null
+          : null;
+      return await this.#commitMurderSolution(gmState, liveOpportunity, chosen);
+    });
+  }
+
+  /**
+   * Dismisses the current manual Murder Opportunity notification without committing a murder.
+   */
+  static async dismissPendingMurder() {
+    if (!game.user?.isGM) return;
+
+    await this._enqueue(async () => {
+      const gmState = await this.getGMState();
+      if (gmState.pendingMurderOpportunity?.key) {
+        gmState.dismissedMurderKey = gmState.pendingMurderOpportunity.key;
+      }
+      gmState.pendingMurderOpportunity = null;
+      await this.saveGMState(gmState);
+    });
+
+    Hooks?.callAll?.('hintzManorMurderOpportunityChanged', null);
+  }
+
+  static async #evaluateTurnEventsInternal(gmState, { source = 'manual' } = {}) {
     const phase = gmState.phase;
     if (phase === HINTZ_MANOR.PHASES.SETUP || phase === HINTZ_MANOR.PHASES.SOLVED) return null;
 
@@ -1016,199 +1519,143 @@ export class Engine {
     const spaceLookup = new Map(MANOR_SPACES.map(s => [s.name, s]));
     const adjMap = this.buildAdjacencyMap();
 
-      // 1. Track solo unseen visits in weapon-eligible rooms for active non-Hintz NPCs across all 4 levels
-      gmState.soloVisits = gmState.soloVisits || [];
-      for (const doc of this.getSceneTokenDocs(canvas.scene)) {
-        if (doc.hidden || this.isPlayerToken(doc)) continue;
-        const npcId = this.getNpcIdForToken(doc);
-        if (!npcId || npcId === 'lord-hintz') continue;
-        if (activeSet.size > 0 && !activeSet.has(npcId)) continue;
+    // 1. Track solo unseen visits in weapon-eligible Clue rooms (excludes Bathrooms & inaccessible areas)
+    gmState.soloVisits = gmState.soloVisits || [];
+    gmState.trackingEvents = gmState.trackingEvents || [];
+    for (const doc of this.getSceneTokenDocs(canvas.scene)) {
+      if (doc.hidden || this.isPlayerToken(doc)) continue;
+      const npcId = this.getNpcIdForToken(doc);
+      if (!npcId || npcId === 'lord-hintz') continue;
+      if (activeSet.size > 0 && !activeSet.has(npcId)) continue;
 
-        const room = this.getRoomAt(doc);
-        if (!spaceLookup.get(room)?.weaponEligible) continue;
+      const room = this.getRoomAt(doc);
+      if (!spaceLookup.get(room)?.weaponEligible) continue;
 
-        const coOccupants = this.getTokensInRoom(room, doc.id);
-        if (coOccupants.length > 0) continue;
+      const coOccupants = this.getTokensInRoom(room, doc.id);
+      if (coOccupants.length > 0) continue;
 
-        const seen = this.getVisibleTokensFor(doc);
-        if (seen.length > 0) continue;
+      const seen = this.getVisibleTokensFor(doc);
+      if (seen.length > 0) continue;
 
-        const alreadyLogged = gmState.soloVisits.some(
-          v => v.npcId === npcId && v.room === room && v.round === round
-        );
-        if (!alreadyLogged) {
-          gmState.soloVisits.push({
-            npcId,
-            npcName: doc.name,
-            room,
-            round,
-            timestamp: Date.now()
-          });
+      const alreadyLogged = gmState.soloVisits.some(
+        v => v.npcId === npcId && v.room === room && v.round === round
+      );
+      if (!alreadyLogged) {
+        const entry = {
+          npcId,
+          npcName: doc.name,
+          room,
+          round,
+          timestamp: Date.now()
+        };
+        if (source === 'manual') {
+          entry.provisionalManual = true;
+        }
+        gmState.soloVisits.push(entry);
+
+        for (let i = gmState.trackingEvents.length - 1; i >= 0; i--) {
+          const ev = gmState.trackingEvents[i];
+          if (ev.tokenId === doc.id && ev.round === round && ev.toRoom === room) {
+            ev.isSoloWeaponVisit = true;
+            break;
+          }
         }
       }
+    }
 
-      // 2. PRE_MURDER: Evaluate emergent murder opportunity
-      if (phase === HINTZ_MANOR.PHASES.PRE_MURDER) {
-        const hintzToken = this.findTokenForNPC('lord-hintz', 'Lord Reginald Hintz');
-        const hintzDoc = hintzToken?.document || hintzToken;
-        if (hintzDoc && !hintzDoc.hidden) {
-          const hintzRoom = this.getRoomAt(hintzDoc);
-          if (hintzRoom !== 'Corridor' && hintzRoom !== 'Unknown') {
-            const roomOccupants = this.getTokensInRoom(hintzRoom, hintzDoc.id).filter(
-              t => !this.isPlayerToken(t)
-            );
-            const allInRoom = this.getTokensInRoom(hintzRoom, hintzDoc.id);
+    // 2. PRE_MURDER: Evaluate emergent murder opportunity
+    if (phase === HINTZ_MANOR.PHASES.PRE_MURDER) {
+      const opportunity = this.#detectMurderOpportunity(gmState, round, activeSet, spaceLookup, adjMap);
 
-            // Must be exactly 1 non-player active NPC alone in the room with Hintz (no other PCs or NPCs)
-            if (allInRoom.length === 1 && roomOccupants.length === 1) {
-              const candidateToken = roomOccupants[0];
-              const candidateId = this.getNpcIdForToken(candidateToken);
-              const isEligibleNpc = candidateId && candidateId !== 'lord-hintz' && (activeSet.size === 0 || activeSet.has(candidateId));
+      if (!opportunity) {
+        if (gmState.pendingMurderOpportunity) {
+          gmState.pendingMurderOpportunity = null;
+          await this.saveGMState(gmState);
+          Hooks?.callAll?.('hintzManorMurderOpportunityChanged', null);
+        }
+      } else if (source === 'auto') {
+        return await this.#commitMurderSolution(gmState, opportunity, null);
+      } else {
+        const prevKey = gmState.pendingMurderOpportunity?.key;
+        gmState.pendingMurderOpportunity = opportunity;
+        await this.saveGMState(gmState);
 
-              if (isEligibleNpc) {
-                // Sightline check: 0 third-party witnesses see candidate or Hintz
-                const sightWitnesses = new Set([
-                  ...this.getVisibleTokensFor(candidateToken).map(t => t.id),
-                  ...this.getVisibleTokensFor(hintzDoc).map(t => t.id)
-                ]);
-                sightWitnesses.delete(candidateToken.id);
-                sightWitnesses.delete(hintzDoc.id);
+        if (opportunity.key !== prevKey && gmState.dismissedMurderKey !== opportunity.key) {
+          ui.notifications?.info?.(
+            `🗡️ ${HINTZ_MANOR.TITLE}: Murder Opportunity! ${opportunity.killerName} is alone & unseen with ${opportunity.victimName} in ${opportunity.murderRoom}.`
+          );
+          Hooks?.callAll?.('hintzManorMurderOpportunity', opportunity);
+        } else {
+          Hooks?.callAll?.('hintzManorMurderOpportunityChanged', opportunity);
+        }
+        return null;
+      }
+    }
 
-                // Adjoining doorway ("peek out doorway") check: no third-party living token in immediately adjoining spaces
-                const adjoiningSpaces = adjMap.get(hintzRoom) || new Set();
-                const nearbyTokens = this.getSceneTokenDocs(canvas.scene).filter(t => {
-                  if (t.id === candidateToken.id || t.id === hintzDoc.id || t.hidden) return false;
-                  return adjoiningSpaces.has(this.getRoomAt(t));
-                });
+    // 3. WEAPON_HIDING (and post-discovery detour): Killer hides the weapon when alone & unseen
+    // Note: hidingEligible includes Bathrooms as well as all 37 Clue rooms
+    if (
+      (gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING || gmState.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED) &&
+      gmState.solution &&
+      !gmState.solution.hiddenRoom
+    ) {
+      const sol = gmState.solution;
+      const killerToken = this.findTokenForNPC(sol.killerId, sol.killerName);
+      const killerDoc = killerToken?.document || killerToken;
+      if (round > sol.murderRound || (killerDoc && this.getRoomAt(killerDoc) !== sol.murderRoom)) {
+        if (killerDoc && !killerDoc.hidden) {
+          const room = this.getRoomAt(killerDoc);
+          const roomSpec = spaceLookup.get(room);
+          if (room !== sol.murderRoom && roomSpec?.hidingEligible && !roomSpec.inaccessibleDuringPlay) {
+            const coOcc = this.getTokensInRoom(room, killerDoc.id);
+            const seen = this.getVisibleTokensFor(killerDoc);
+            if (coOcc.length === 0 && seen.length === 0) {
+              sol.hiddenRoom = room;
+              sol.hiddenRound = round;
+              gmState.roomItems[room] = gmState.roomItems[room] || [];
+              gmState.roomItems[room].push({
+                id: foundry.utils.randomID(),
+                name: sol.weapon,
+                status: 'hidden_murder_weapon',
+                originRoom: sol.originRoom
+              });
 
-                if (sightWitnesses.size === 0 && nearbyTokens.length === 0) {
-                  // Retroactive weapon lookup: rooms this NPC visited solo BEFORE this opportunity
-                  const priorRooms = new Set(
-                    gmState.soloVisits
-                      .filter(v => v.npcId === candidateId && (v.round < round || v.room !== hintzRoom))
-                      .map(v => v.room)
-                  );
-
-                  const candidateWeapons = [];
-                  for (const rName of priorRooms) {
-                    for (const item of gmState.roomItems?.[rName] || []) {
-                      if (item.status === 'available') {
-                        candidateWeapons.push({ room: rName, item });
-                      }
-                    }
-                  }
-
-                  if (candidateWeapons.length > 0) {
-                    // Pick random weapon & origin room from candidate pool and execute the murder!
-                    const chosen = candidateWeapons[Math.floor(Math.random() * candidateWeapons.length)];
-                    chosen.item.status = 'taken_for_murder';
-
-                    const motiveInfo = gmState.motives?.[candidateId] || { motive: 'Hidden Grudge', secret: '' };
-                    const solution = {
-                      killerId: candidateId,
-                      killerName: candidateToken.name,
-                      victimId: 'lord-hintz',
-                      victimName: hintzDoc.name,
-                      weapon: chosen.item.name,
-                      originRoom: chosen.room,
-                      murderRoom: hintzRoom,
-                      murderRound: round,
-                      hiddenRoom: null,
-                      hiddenRound: null,
-                      bodyDiscovered: false,
-                      killerDetourUsed: false,
-                      motive: motiveInfo.motive
-                    };
-
-                    gmState.phase = HINTZ_MANOR.PHASES.WEAPON_HIDING;
-                    gmState.solution = solution;
-                    await this.saveGMState(gmState);
-
-                    try {
-                      const hintzActor = hintzDoc.actor || game.actors?.get?.(hintzDoc.actorId);
-                      await hintzActor?.toggleStatusEffect?.('dead', { active: true, overlay: true });
-                    } catch (err) {
-                      console.warn(`${HINTZ_MANOR.TITLE} | Could not toggle dead overlay:`, err);
-                    }
-
-                    const gmIds = game.users.filter(u => u.isGM).map(u => u.id);
-                    await ChatMessage.create({
-                      whisper: gmIds,
-                      speaker: { alias: `${HINTZ_MANOR.TITLE} (GM Secret)` },
-                      content: `<div class="hm-chat-alert"><strong><i class="fa-solid fa-mask"></i> [GM SECRET] Emergent Murder Committed!</strong><br/><strong>Killer:</strong> ${solution.killerName} (<em>${solution.motive}</em>)<br/><strong>Weapon:</strong> ${solution.weapon} (retroactively taken from <strong>${solution.originRoom}</strong>)<br/><strong>Crime Scene:</strong> ${solution.murderRoom} (Round ${round})<br/><em>Next turn, ${solution.killerName} will move to hide the ${solution.weapon} in the next room where they are alone.</em></div>`
-                    });
-
-                    return solution;
-                  }
-                }
-              }
+              const gmIds = game.users.filter(u => u.isGM).map(u => u.id);
+              await ChatMessage.create({
+                whisper: gmIds,
+                speaker: { alias: `${HINTZ_MANOR.TITLE} (GM Secret)` },
+                content: `<div class="hm-chat-alibi"><strong><i class="fa-solid fa-box-archive"></i> [GM SECRET] Murder Weapon Hidden!</strong><br/><strong>${sol.killerName}</strong> hid the <strong>${sol.weapon}</strong> (from <em>${sol.originRoom}</em>) inside <strong>${room}</strong> on Round ${round}.</div>`
+              });
             }
           }
         }
       }
+    }
 
-      // 3. WEAPON_HIDING (and post-discovery 1-move detour): Killer hides the weapon when alone & unseen
-      if (
-        (gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING || gmState.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED) &&
-        gmState.solution &&
-        !gmState.solution.hiddenRoom
-      ) {
-        const sol = gmState.solution;
-        const killerToken = this.findTokenForNPC(sol.killerId, sol.killerName);
-        const killerDoc = killerToken?.document || killerToken;
-        if (round > sol.murderRound || (killerDoc && this.getRoomAt(killerDoc) !== sol.murderRoom)) {
-          if (killerDoc && !killerDoc.hidden) {
-            const room = this.getRoomAt(killerDoc);
-            if (room !== sol.murderRoom && spaceLookup.get(room)?.weaponEligible) {
-              const coOcc = this.getTokensInRoom(room, killerDoc.id);
-              const seen = this.getVisibleTokensFor(killerDoc);
-              if (coOcc.length === 0 && seen.length === 0) {
-                sol.hiddenRoom = room;
-                sol.hiddenRound = round;
-                gmState.roomItems[room] = gmState.roomItems[room] || [];
-                gmState.roomItems[room].push({
-                  id: foundry.utils.randomID(),
-                  name: sol.weapon,
-                  status: 'hidden_murder_weapon',
-                  originRoom: sol.originRoom
-                });
+    // 4. Body discovery check if murder occurred and body isn't announced yet
+    if (gmState.solution && !gmState.solution.bodyDiscovered) {
+      const sol = gmState.solution;
+      const hintzToken = this.findTokenForNPC('lord-hintz', 'Lord Reginald Hintz');
+      if (hintzToken) {
+        const witnesses = this.getVisibleTokensFor(hintzToken).filter(t => {
+          const tid = this.getNpcIdForToken(t);
+          if (tid === sol.killerId && round <= sol.murderRound) return false;
+          return true;
+        });
+        const coOcc = this.getTokensInRoom(sol.murderRoom, hintzToken.id).filter(t => {
+          const tid = this.getNpcIdForToken(t);
+          return tid !== sol.killerId || round > sol.murderRound;
+        });
 
-                const gmIds = game.users.filter(u => u.isGM).map(u => u.id);
-                await ChatMessage.create({
-                  whisper: gmIds,
-                  speaker: { alias: `${HINTZ_MANOR.TITLE} (GM Secret)` },
-                  content: `<div class="hm-chat-alibi"><strong><i class="fa-solid fa-box-archive"></i> [GM SECRET] Murder Weapon Hidden!</strong><br/><strong>${sol.killerName}</strong> hid the <strong>${sol.weapon}</strong> (from <em>${sol.originRoom}</em>) inside <strong>${room}</strong> on Round ${round}.</div>`
-                });
-              }
-            }
-          }
+        if (witnesses.length > 0 || coOcc.length > 0) {
+          await this.#announceBodyDiscoveredInternal(gmState);
+          return gmState.solution;
         }
       }
+    }
 
-      // 4. Body discovery check if murder occurred and body isn't announced yet
-      if (gmState.solution && !gmState.solution.bodyDiscovered) {
-        const sol = gmState.solution;
-        const hintzToken = this.findTokenForNPC('lord-hintz', 'Lord Reginald Hintz');
-        if (hintzToken) {
-          const witnesses = this.getVisibleTokensFor(hintzToken).filter(t => {
-            const tid = this.getNpcIdForToken(t);
-            if (tid === sol.killerId && round <= sol.murderRound) return false;
-            return true;
-          });
-          const coOcc = this.getTokensInRoom(sol.murderRoom, hintzToken.id).filter(t => {
-            const tid = this.getNpcIdForToken(t);
-            return tid !== sol.killerId || round > sol.murderRound;
-          });
-
-          if (witnesses.length > 0 || coOcc.length > 0) {
-            await this.#announceBodyDiscoveredInternal(gmState);
-            return gmState.solution;
-          }
-        }
-      }
-
-      await this.saveGMState(gmState);
-      return null;
+    await this.saveGMState(gmState);
+    return null;
   }
 
   /**
@@ -1342,13 +1789,30 @@ export class Engine {
   }
 
   /**
+   * Returns true if an NPC is allowed to enter/target roomName via automated movement.
+   * Coat Check Back Room is always inaccessible to NPC AI; Bathrooms are only entered during killer weapon-hiding.
+   * @param {string} roomName
+   * @param {Object} [options]
+   * @param {boolean} [options.allowBathrooms=false]
+   * @returns {boolean}
+   */
+  static isSpaceAccessibleToNPC(roomName, { allowBathrooms = false } = {}) {
+    const space = MANOR_SPACES.find(s => s.name === roomName);
+    if (!space || space.inaccessibleDuringPlay) return false;
+    if (space.isBathroom && !allowBathrooms) return false;
+    return true;
+  }
+
+  /**
    * Resolves the nearest valid Manor Space on the token's current floor elevation.
    * Prevents displaced or off-region tokens from falling back across all 4 floors.
    * @param {TokenDocument|Token} tokenDoc
    * @param {Scene} [scene=canvas?.scene]
+   * @param {Object} [options]
+   * @param {boolean} [options.allowBathrooms=false]
    * @returns {string}
    */
-  static getNearestSpaceOnFloor(tokenDoc, scene = canvas?.scene) {
+  static getNearestSpaceOnFloor(tokenDoc, scene = canvas?.scene, { allowBathrooms = false } = {}) {
     const doc = tokenDoc?.document || tokenDoc;
     const activeScene = scene || canvas?.scene;
     const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
@@ -1356,9 +1820,10 @@ export class Engine {
     const cx = (doc?.x ?? 0) + ((doc?.width || 1) * gridSize) / 2;
     const cy = (doc?.y ?? 0) + ((doc?.height || 1) * gridSize) / 2;
     const floorKey = MANOR_FLOORS.find(f => elev >= f.bottom && elev < f.top)?.key;
-    const candidates = floorKey
+    const candidates = (floorKey
       ? MANOR_SPACES.filter(s => s.floorKey === floorKey)
-      : MANOR_SPACES;
+      : MANOR_SPACES
+    ).filter(s => this.isSpaceAccessibleToNPC(s.name, { allowBathrooms }));
 
     let bestName = candidates[0]?.name || 'Central Hall 1F';
     let bestDist = Infinity;
@@ -1378,21 +1843,28 @@ export class Engine {
   }
 
   /**
-   * Computes valid single-round legal moves from a named room (1-hop ROOM_GRAPH + 2-hop TRANSIT_PASS_GRAPH).
+   * Computes valid single-round legal moves from a named room (1-hop ROOM_GRAPH + 2-hop TRANSIT_PASS_GRAPH),
+   * excluding Bathrooms (unless allowBathrooms) and inaccessible spaces.
    * @param {string} roomName
    * @param {Map<string, Set<string>>} [adjMap]
+   * @param {Object} [options]
+   * @param {boolean} [options.allowBathrooms=false]
    * @returns {Array<{room: string, viaHallway: string|null}>}
    */
-  static getLegalMovesFromRoom(roomName, adjMap = this.buildAdjacencyMap()) {
-    const direct = Array.from(adjMap.get(roomName) || []);
+  static getLegalMovesFromRoom(roomName, adjMap = this.buildAdjacencyMap(), { allowBathrooms = false } = {}) {
+    const direct = Array.from(adjMap.get(roomName) || []).filter(r =>
+      this.isSpaceAccessibleToNPC(r, { allowBathrooms })
+    );
     const options = direct.map(room => ({ room, viaHallway: null }));
     const seenRooms = new Set([roomName, ...direct]);
 
     for (const [hallway, passMap] of Object.entries(TRANSIT_PASS_GRAPH)) {
       if (!adjMap.get(roomName)?.has(hallway)) continue;
+      if (!this.isSpaceAccessibleToNPC(hallway, { allowBathrooms })) continue;
       for (const hop2 of passMap[roomName] || []) {
         if (seenRooms.has(hop2)) continue;
         if (!adjMap.get(hallway)?.has(hop2)) continue;
+        if (!this.isSpaceAccessibleToNPC(hop2, { allowBathrooms })) continue;
         seenRooms.add(hop2);
         options.push({ room: hop2, viaHallway: hallway });
       }
@@ -1407,10 +1879,11 @@ export class Engine {
    * @param {string} goalRoom
    * @param {Object} [options]
    * @param {boolean} [options.favorHalls=false]
+   * @param {boolean} [options.allowBathrooms=false]
    * @param {Map<string, Set<string>>} [adjMap]
    * @returns {Map<string, number>}
    */
-  static computeMoveDistancesToGoal(goalRoom, { favorHalls = false } = {}, adjMap = this.buildAdjacencyMap()) {
+  static computeMoveDistancesToGoal(goalRoom, { favorHalls = false, allowBathrooms = false } = {}, adjMap = this.buildAdjacencyMap()) {
     const distMap = new Map();
     if (!goalRoom || !adjMap.has(goalRoom)) return distMap;
 
@@ -1419,7 +1892,7 @@ export class Engine {
       reverseEdges.set(room, []);
     }
     for (const room of adjMap.keys()) {
-      for (const opt of this.getLegalMovesFromRoom(room, adjMap)) {
+      for (const opt of this.getLegalMovesFromRoom(room, adjMap, { allowBathrooms })) {
         const stepCost = !favorHalls || opt.room === goalRoom || TRANSIT_SPACES.includes(opt.room) ? 1.0 : 1.6;
         if (!reverseEdges.has(opt.room)) reverseEdges.set(opt.room, []);
         reverseEdges.get(opt.room).push({ from: room, cost: stepCost });
@@ -1451,18 +1924,21 @@ export class Engine {
    * @param {string} currentRoom
    * @param {Map<string, Set<string>>} adjMap
    * @param {Scene} [scene=canvas?.scene]
+   * @param {Object} [options]
+   * @param {boolean} [options.allowBathrooms=false]
    * @returns {Array<{room: string, viaHallway: string|null}>}
    */
-  static getReachableMoves(tokenDoc, currentRoom, adjMap = this.buildAdjacencyMap(), scene = canvas?.scene) {
+  static getReachableMoves(tokenDoc, currentRoom, adjMap = this.buildAdjacencyMap(), scene = canvas?.scene, { allowBathrooms = false } = {}) {
     const doc = tokenDoc?.document || tokenDoc;
     const activeScene = scene || canvas?.scene;
 
-    // Off-region tokens ('Corridor' / 'Unknown') recover cleanly to the nearest space on their floor
+    // Off-region tokens ('Corridor' / 'Unknown') recover cleanly to the nearest accessible space on their floor
     if (!adjMap.has(currentRoom)) {
-      const nearest = this.getNearestSpaceOnFloor(doc, activeScene);
+      const nearest = this.getNearestSpaceOnFloor(doc, activeScene, { allowBathrooms });
       const nearestFloor = MANOR_SPACES.find(s => s.name === nearest)?.floorKey;
       const recoverOptions = [{ room: nearest, viaHallway: null }];
       for (const neighbor of adjMap.get(nearest) || []) {
+        if (!this.isSpaceAccessibleToNPC(neighbor, { allowBathrooms })) continue;
         const nFloor = MANOR_SPACES.find(s => s.name === neighbor)?.floorKey;
         if (!nearestFloor || nFloor === nearestFloor) {
           recoverOptions.push({ room: neighbor, viaHallway: null });
@@ -1471,9 +1947,9 @@ export class Engine {
       return recoverOptions;
     }
 
-    const options = this.getLegalMovesFromRoom(currentRoom, adjMap);
+    const options = this.getLegalMovesFromRoom(currentRoom, adjMap, { allowBathrooms });
     if (options.length === 0) {
-      const nearest = this.getNearestSpaceOnFloor(doc, activeScene);
+      const nearest = this.getNearestSpaceOnFloor(doc, activeScene, { allowBathrooms });
       options.push({ room: nearest, viaHallway: null });
     }
 
@@ -1553,8 +2029,14 @@ export class Engine {
 
     const allRooms = MANOR_SPACES.map(s => s.name);
     const adjMap = this.buildAdjacencyMap(allRooms);
-    const reachableOptions = this.getReachableMoves(doc, currentRoom, adjMap, scene);
+    const reachableOptions = this.getReachableMoves(doc, currentRoom, adjMap, scene, { allowBathrooms: false });
     const optionByRoom = new Map(reachableOptions.map(o => [o.room, o]));
+    const sol = gmState?.solution;
+    const isHidingKiller = Boolean(sol && !sol.hiddenRoom && npcId === sol.killerId);
+    const hidingOptions = isHidingKiller
+      ? this.getReachableMoves(doc, currentRoom, adjMap, scene, { allowBathrooms: true })
+      : reachableOptions;
+    const hidingOptionByRoom = new Map(hidingOptions.map(o => [o.room, o]));
 
     const readSetting = (key, fallback) => {
       try {
@@ -1570,7 +2052,6 @@ export class Engine {
 
     const turnLogs = gmState?.turnLogs || [];
     const currentRound = options.currentRound ?? this.getCurrentRound(gmState);
-    const sol = gmState?.solution;
 
     let suggestedRoom = currentRoom;
     let viaHallway = null;
@@ -1578,17 +2059,19 @@ export class Engine {
     let usedKillerDetour = false;
     let decided = false;
 
-    const routeTowardGoal = (goalRoom, { favorHalls = false } = {}) => {
-      if (optionByRoom.has(goalRoom)) {
-        return optionByRoom.get(goalRoom);
+    const routeTowardGoal = (goalRoom, { favorHalls = false, allowBathrooms = false } = {}) => {
+      const optMap = allowBathrooms ? hidingOptionByRoom : optionByRoom;
+      const opts = allowBathrooms ? hidingOptions : reachableOptions;
+      if (optMap.has(goalRoom)) {
+        return optMap.get(goalRoom);
       }
-      const pureDistMap = this.computeMoveDistancesToGoal(goalRoom, { favorHalls: false }, adjMap);
+      const pureDistMap = this.computeMoveDistancesToGoal(goalRoom, { favorHalls: false, allowBathrooms }, adjMap);
       const costMap = favorHalls
-        ? this.computeMoveDistancesToGoal(goalRoom, { favorHalls: true }, adjMap)
+        ? this.computeMoveDistancesToGoal(goalRoom, { favorHalls: true, allowBathrooms }, adjMap)
         : pureDistMap;
       const curMoves = pureDistMap.get(currentRoom) ?? Infinity;
-      const advancing = reachableOptions.filter(o => (pureDistMap.get(o.room) ?? Infinity) <= curMoves);
-      const pool = advancing.length > 0 ? advancing : reachableOptions;
+      const advancing = opts.filter(o => (pureDistMap.get(o.room) ?? Infinity) <= curMoves);
+      const pool = advancing.length > 0 ? advancing : opts;
 
       let minCost = Infinity;
       const scored = pool.map(opt => {
@@ -1601,17 +2084,23 @@ export class Engine {
       return tiedBest.length > 0 ? tiedBest[Math.floor(Math.random() * tiedBest.length)] : null;
     };
 
-    // Priority 1 (WEAPON_HIDING): Killer moves via legal move-rounds shortest path to nearest empty weapon-eligible room
-    if (gmState?.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING && sol && !sol.hiddenRoom && npcId === sol.killerId) {
+    // Priority 1 (WEAPON_HIDING): Killer moves via legal move-rounds shortest path to nearest empty hiding-eligible room (including Bathrooms)
+    if (gmState?.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING && isHidingKiller) {
       const emptyTargets = MANOR_SPACES.filter(
-        s => s.weaponEligible && s.name !== sol.murderRoom && this.getTokensInRoom(s.name, null, scene).length === 0
+        s =>
+          s.hidingEligible &&
+          !s.inaccessibleDuringPlay &&
+          s.name !== sol.murderRoom &&
+          this.getTokensInRoom(s.name, null, scene).length === 0
       );
       if (emptyTargets.length > 0) {
         let bestGoal = null;
         let bestDist = Infinity;
         for (const t of emptyTargets) {
-          const directOpt = optionByRoom.get(t.name);
-          const distMap = directOpt ? null : this.computeMoveDistancesToGoal(t.name, { favorHalls: false }, adjMap);
+          const directOpt = hidingOptionByRoom.get(t.name);
+          const distMap = directOpt
+            ? null
+            : this.computeMoveDistancesToGoal(t.name, { favorHalls: false, allowBathrooms: true }, adjMap);
           const dist = directOpt ? 1 : (distMap.get(currentRoom) ?? Infinity);
           if (dist < bestDist) {
             bestDist = dist;
@@ -1619,7 +2108,7 @@ export class Engine {
           }
         }
         if (bestGoal) {
-          const step = routeTowardGoal(bestGoal, { favorHalls: false });
+          const step = routeTowardGoal(bestGoal, { favorHalls: false, allowBathrooms: true });
           if (step) {
             suggestedRoom = step.room;
             viaHallway = step.viaHallway;
@@ -1632,7 +2121,7 @@ export class Engine {
       }
     }
 
-    // Priority 2 (BODY_DISCOVERED): Converge on the Dining Room favoring halls; killer may hide unhidden weapon with <= 1 move detour
+    // Priority 2 (BODY_DISCOVERED): Converge on the Dining Room favoring halls; killer may duck into an empty room/bathroom to hide unhidden weapon with <= 1 move detour
     if (!decided && gmState?.phase === HINTZ_MANOR.PHASES.BODY_DISCOVERED) {
       const goalRoom = 'Dining Room';
 
@@ -1645,15 +2134,15 @@ export class Engine {
         const pureRoundsMap = this.computeMoveDistancesToGoal(goalRoom, { favorHalls: false }, adjMap);
         const curMoves = pureRoundsMap.get(currentRoom) ?? Infinity;
 
-        // Killer weapon-hiding opportunity with strict <= 1 move detour budget
-        if (sol && !sol.hiddenRoom && npcId === sol.killerId) {
+        // Killer weapon-hiding opportunity with strict <= 1 move detour budget (Bathrooms allowed!)
+        if (isHidingKiller) {
           const maxDetour = sol.killerDetourUsed ? 0 : 1;
           const hidingCandidates = [];
-          for (const opt of reachableOptions) {
+          for (const opt of hidingOptions) {
             const r = opt.room;
             if (r === goalRoom || r === sol.murderRoom) continue;
             const space = MANOR_SPACES.find(s => s.name === r);
-            if (!space?.weaponEligible) continue;
+            if (!space?.hidingEligible || space.inaccessibleDuringPlay) continue;
             if (this.getTokensInRoom(r, doc?.id, scene).length > 0) continue;
             const remainingMoves = pureRoundsMap.get(r) ?? Infinity;
             const detour = (1 + remainingMoves) - curMoves;
@@ -1772,7 +2261,8 @@ export class Engine {
       }
 
       const playerRoomMult = HINTZ_MANOR.DEFAULTS.PLAYER_ROOM_WEIGHT_MULTIPLIER ?? 1.35;
-      const candidates = [{ room: currentRoom, viaHallway: null }, ...reachableOptions];
+      const canLingerHere = this.isSpaceAccessibleToNPC(currentRoom, { allowBathrooms: false });
+      const candidates = canLingerHere ? [{ room: currentRoom, viaHallway: null }, ...reachableOptions] : [...reachableOptions];
       const weighted = candidates.map(opt => {
         let w = this.getRoleRoomWeight(npc, opt.room, currentRoom, consecutiveRounds);
 
@@ -2359,6 +2849,11 @@ export class Engine {
         ? Math.max(roundNumber, prevRound)
         : prevRound + 1;
 
+      for (const v of gmState.soloVisits || []) {
+        if (v.provisionalManual) delete v.provisionalManual;
+      }
+
+      const preMoveRooms = this.#captureSceneTokenRooms(canvas.scene);
       const activeSet = new Set(gmState.activeNpcIds || []);
       const allTokenDocs = this.getSceneTokenDocs(canvas.scene);
       const movingTokens = allTokenDocs.filter(doc => {
@@ -2461,7 +2956,15 @@ export class Engine {
         gmState.lastExecutedCombatRound = roundNumber;
       }
 
-      const turnLogs = gmState.turnLogs || [];
+      const postMoveRooms = this.#captureSceneTokenRooms(canvas.scene);
+      const hallwayTravelers = new Map();
+      for (const res of results) {
+        if (!res.moved || !res.viaHallway) continue;
+        const d = res.token.document || res.token;
+        if (!hallwayTravelers.has(res.viaHallway)) hallwayTravelers.set(res.viaHallway, []);
+        hallwayTravelers.get(res.viaHallway).push(d);
+      }
+
       const publicState = this.getPublicState();
       const witnessLogs = publicState.playerWitnessLogs || [];
       let publicDirty = false;
@@ -2470,35 +2973,63 @@ export class Engine {
         const doc = res.token.document || res.token;
         const visibleTokens = this.getVisibleTokensFor(doc);
         const coOccupants = this.getTokensInRoom(res.toRoom, doc.id);
+        const observerMap = new Map();
 
-        turnLogs.push({
+        for (const t of coOccupants) {
+          observerMap.set(t.id, this.#buildWitnessDescriptor(t, res.toRoom, 'co_occupant'));
+        }
+        for (const t of visibleTokens) {
+          if (!observerMap.has(t.id)) {
+            observerMap.set(t.id, this.#buildWitnessDescriptor(t, postMoveRooms[t.id] || this.getRoomAt(t), 'sightline'));
+          }
+        }
+        const destWitnesses = Array.from(observerMap.values());
+
+        const transitWitnessMap = new Map();
+        if (res.viaHallway) {
+          for (const t of allTokenDocs) {
+            if (!t || t.hidden || t.id === doc.id) continue;
+            const inHallBefore = preMoveRooms[t.id] === res.viaHallway;
+            const inHallAfter = postMoveRooms[t.id] === res.viaHallway;
+            const alsoPassedThrough = (hallwayTravelers.get(res.viaHallway) || []).some(h => h.id === t.id);
+            if (inHallBefore || inHallAfter || alsoPassedThrough) {
+              transitWitnessMap.set(t.id, this.#buildWitnessDescriptor(t, res.viaHallway, 'transit'));
+            }
+          }
+        }
+        const transitWitnesses = Array.from(transitWitnessMap.values());
+
+        const observedActors = this.#mergeDescriptors(destWitnesses, transitWitnesses);
+
+        const trackingEvent = {
           id: foundry.utils.randomID(),
           timestamp: Date.now(),
           round: nextRound,
-          turn: 0,
+          source: 'auto',
+          actorKey: this.getActorKeyForToken(doc),
           tokenId: doc.id,
           actorName: doc.name || 'Unknown',
-          room: res.toRoom,
+          tokenColor: this.#resolveTokenDisplayColor(doc),
+          isNPC: true,
+          action: res.moved ? 'entered' : 'lingered',
+          fromRoom: res.fromRoom,
           viaHallway: res.viaHallway,
-          moveReason: res.pathReason,
-          visibleTokenNames: visibleTokens.map(t => t.name),
-          coOccupantNames: coOccupants.map(t => t.name),
-          isNPC: true
-        });
+          toRoom: res.toRoom,
+          isSoloWeaponVisit: false,
+          destWitnesses,
+          transitWitnesses,
+          observedActors
+        };
+        this.#pushTrackingAndTurnLog(gmState, trackingEvent, res.pathReason);
 
-        const hallwayPlayers = res.viaHallway
-          ? this.getTokensInRoom(res.viaHallway).filter(t => this.isPlayerToken(t))
-          : [];
-        const witnessedAtDest =
-          visibleTokens.some(t => this.isPlayerToken(t)) ||
-          coOccupants.some(t => this.isPlayerToken(t));
+        const hallwayPlayers = transitWitnesses.filter(w => w.isPlayer);
+        const witnessedAtDest = destWitnesses.some(w => w.isPlayer);
 
         if (witnessedAtDest || hallwayPlayers.length > 0) {
           const viewerNames = Array.from(
             new Set([
-              ...visibleTokens.filter(t => this.isPlayerToken(t)).map(t => t.name),
-              ...coOccupants.filter(t => this.isPlayerToken(t)).map(t => t.name),
-              ...hallwayPlayers.map(t => `${t.name} (in ${res.viaHallway})`)
+              ...destWitnesses.filter(w => w.isPlayer).map(w => w.name),
+              ...hallwayPlayers.map(w => `${w.name} (in ${res.viaHallway})`)
             ])
           );
           witnessLogs.push({
@@ -2511,17 +3042,15 @@ export class Engine {
         }
       }
 
-      if (turnLogs.length > 200) turnLogs.splice(0, turnLogs.length - 200);
-      gmState.turnLogs = turnLogs;
-      gmState.lastRoundRooms = this.#captureSceneTokenRooms(canvas.scene);
+      gmState.lastRoundRooms = postMoveRooms;
 
       if (publicDirty) {
-        if (witnessLogs.length > 100) witnessLogs.splice(0, witnessLogs.length - 100);
+        if (witnessLogs.length > 250) witnessLogs.splice(0, witnessLogs.length - 250);
         publicState.playerWitnessLogs = witnessLogs;
         await this.savePublicState(publicState);
       }
 
-      const murderSolution = await this.#evaluateTurnEventsInternal(gmState);
+      const murderSolution = await this.#evaluateTurnEventsInternal(gmState, { source: 'auto' });
       return {
         executed: true,
         round: nextRound,
@@ -2532,6 +3061,396 @@ export class Engine {
         murderSolution
       };
     });
+  }
+
+  // --- BIDIRECTIONAL TRACKING & WITNESS SHEET QUERIES ---
+
+  /**
+   * Resolves all tracked characters (active NPCs + Lord Hintz + placed/logged Players)
+   * with stable actorKey, display color, and current room.
+   * @param {Object} gmState
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Array<{actorKey: string, name: string, role: string, tokenColor: string|null, isNPC: boolean, currentRoom: string}>}
+   */
+  static getTrackedCharacters(gmState, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const activeSet = new Set(gmState?.activeNpcIds || []);
+    const byKey = new Map();
+
+    for (const npc of NPC_ROSTER) {
+      if (npc.id !== 'lord-hintz' && activeSet.size > 0 && !activeSet.has(npc.id)) continue;
+      const tok = this.findTokenForNPC(npc.id, npc.name, activeScene);
+      byKey.set(npc.id, {
+        actorKey: npc.id,
+        name: tok?.name || npc.name,
+        role: npc.role,
+        tokenColor: npc.tokenColor,
+        isNPC: true,
+        currentRoom: tok ? this.getRoomAt(tok, activeScene) : npc.startingRoom
+      });
+    }
+
+    for (const doc of this.getSceneTokenDocs(activeScene)) {
+      if (!doc || doc.hidden || !this.isPlayerToken(doc)) continue;
+      const actorKey = this.getActorKeyForToken(doc);
+      byKey.set(actorKey, {
+        actorKey,
+        name: doc.name || 'Player',
+        role: 'Player',
+        tokenColor: this.#resolveTokenDisplayColor(doc),
+        isNPC: false,
+        currentRoom: this.getRoomAt(doc, activeScene)
+      });
+    }
+
+    for (const ev of gmState?.trackingEvents || []) {
+      const k = ev.actorKey || ev.tokenId;
+      if (k && !byKey.has(k)) {
+        byKey.set(k, {
+          actorKey: k,
+          name: ev.actorName || 'Unknown',
+          role: ev.isNPC ? 'NPC' : 'Player',
+          tokenColor: ev.tokenColor || null,
+          isNPC: Boolean(ev.isNPC),
+          currentRoom: ev.toRoom || 'Unknown'
+        });
+      }
+    }
+
+    return Array.from(byKey.values());
+  }
+
+  /**
+   * Formats a readable movement phrase for a trackingEvent.
+   */
+  static #formatEventMoveSummary(ev) {
+    if (!ev) return '';
+    if (ev.action === 'started') return `Started in ${ev.toRoom}`;
+    if (ev.action === 'entered') {
+      if (ev.viaHallway) {
+        return `Passed through ${ev.viaHallway} → Entered ${ev.toRoom}${ev.fromRoom ? ` (from ${ev.fromRoom})` : ''}`;
+      }
+      return `Entered ${ev.toRoom}${ev.fromRoom ? ` (from ${ev.fromRoom})` : ''}`;
+    }
+    return `Lingered in ${ev.toRoom}`;
+  }
+
+  /**
+   * Formats source code into a concise GM label.
+   */
+  static #formatSourceLabel(source) {
+    if (source === 'gm_manual') return 'GM Manual';
+    if (source === 'auto') return 'Auto';
+    if (source === 'player') return 'Player';
+    return 'Start';
+  }
+
+  /**
+   * Checks whether a trackingEvent belongs to a character descriptor or key/name.
+   */
+  static #matchesDescriptor(desc, actorKey, charName, tokenId) {
+    if (!desc) return false;
+    if (actorKey && desc.actorKey && desc.actorKey === actorKey) return true;
+    if (tokenId && desc.tokenId && desc.tokenId === tokenId) return true;
+    if (charName && desc.name && desc.name === charName) return true;
+    return false;
+  }
+
+  /**
+   * Builds a complete round-by-round Travel & Witness Dossier for one selected character.
+   * Bidirectionally includes sightings witnessed BOTH when this character moved AND when others moved past them.
+   * @param {string} actorKey
+   * @param {Object} gmState
+   * @param {Scene} [scene=canvas?.scene]
+   */
+  static getCharacterHistory(actorKey, gmState, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const chars = this.getTrackedCharacters(gmState, activeScene);
+    const meta = chars.find(c => c.actorKey === actorKey) || {
+      actorKey,
+      name: NPC_ROSTER.find(n => n.id === actorKey)?.name || actorKey,
+      role: 'Character',
+      tokenColor: NPC_ROSTER.find(n => n.id === actorKey)?.tokenColor || null,
+      isNPC: true,
+      currentRoom: 'Unknown'
+    };
+
+    const tok = meta.isNPC ? this.findTokenForNPC(actorKey, meta.name, activeScene) : null;
+    const tokenId = tok?.id || (actorKey.startsWith('player:') ? actorKey.slice(7) : null);
+    const events = gmState?.trackingEvents || [];
+
+    const maxRound = Math.max(
+      this.getCurrentRound(gmState),
+      ...events.map(e => e.round || 1),
+      0
+    );
+
+    const rounds = [];
+    const visitedRooms = [];
+    const visitedSet = new Set();
+    const seenPeople = new Set();
+
+    for (let r = 1; r <= maxRound; r++) {
+      const roundEvents = events.filter(e => (e.round || 1) === r);
+      const ownEvents = roundEvents.filter(
+        e => e.actorKey === actorKey || (tokenId && e.tokenId === tokenId) || e.actorName === meta.name
+      );
+
+      for (const oe of ownEvents) {
+        if (oe.toRoom && !visitedSet.has(oe.toRoom)) {
+          visitedSet.add(oe.toRoom);
+          visitedRooms.push(oe.toRoom);
+        }
+        if (oe.viaHallway && !visitedSet.has(oe.viaHallway)) {
+          visitedSet.add(oe.viaHallway);
+          visitedRooms.push(oe.viaHallway);
+        }
+      }
+
+      const witnessedMap = new Map();
+      const addWitnessed = (text, how = 'presence') => {
+        if (!text) return;
+        if (!witnessedMap.has(text)) witnessedMap.set(text, how);
+      };
+
+      // 1. Outgoing observations from own moves
+      for (const oe of ownEvents) {
+        for (const obs of oe.observedActors || []) {
+          if (obs.name && obs.name !== meta.name) seenPeople.add(obs.name);
+          if (obs.how === 'transit') {
+            addWitnessed(`Saw ${obs.name} pass through ${oe.viaHallway || obs.room}`, 'transit');
+          } else {
+            addWitnessed(
+              `Saw ${obs.name} in ${obs.room}${oe.toRoom === obs.room ? ' (same room)' : ` (from ${oe.toRoom})`}`,
+              'presence'
+            );
+          }
+        }
+      }
+
+      // 2. Incoming bidirectional sightings: others who entered/passed within sight of this character
+      for (const ev of roundEvents) {
+        if (ev.actorKey === actorKey || ev.actorName === meta.name) continue;
+        const tWit = (ev.transitWitnesses || []).find(w => this.#matchesDescriptor(w, actorKey, meta.name, tokenId));
+        if (tWit) {
+          seenPeople.add(ev.actorName);
+          addWitnessed(`Saw ${ev.actorName} pass through ${ev.viaHallway || tWit.room} (from ${tWit.room})`, 'entry');
+        }
+        const dWit = (ev.destWitnesses || []).find(w => this.#matchesDescriptor(w, actorKey, meta.name, tokenId));
+        if (dWit) {
+          seenPeople.add(ev.actorName);
+          if (ev.action === 'entered') {
+            addWitnessed(
+              `Saw ${ev.actorName} enter ${ev.toRoom}${ev.fromRoom ? ` (from ${ev.fromRoom})` : ''} (while in ${dWit.room})`,
+              'entry'
+            );
+          } else {
+            addWitnessed(`Saw ${ev.actorName} in ${ev.toRoom} (while in ${dWit.room})`, 'presence');
+          }
+        }
+      }
+
+      // 3. Who witnessed this character in round R
+      const witnessedBySet = new Set();
+      for (const oe of ownEvents) {
+        for (const w of oe.transitWitnesses || []) {
+          witnessedBySet.add(`${w.name} (in ${oe.viaHallway || w.room})`);
+        }
+        for (const w of oe.destWitnesses || []) {
+          witnessedBySet.add(`${w.name} (in ${w.room})`);
+        }
+      }
+      for (const ev of roundEvents) {
+        if (ev.actorKey === actorKey || ev.actorName === meta.name) continue;
+        if ((ev.observedActors || []).some(o => this.#matchesDescriptor(o, actorKey, meta.name, tokenId))) {
+          witnessedBySet.add(`${ev.actorName} (in ${ev.toRoom})`);
+        }
+      }
+
+      if (ownEvents.length > 0 || witnessedMap.size > 0 || witnessedBySet.size > 0) {
+        const lastEv = ownEvents[ownEvents.length - 1] || null;
+        rounds.push({
+          round: r,
+          moves: ownEvents.map(oe => ({
+            summary: this.#formatEventMoveSummary(oe),
+            sourceLabel: this.#formatSourceLabel(oe.source),
+            isManual: oe.source === 'gm_manual',
+            isSoloWeaponVisit: Boolean(oe.isSoloWeaponVisit),
+            toRoom: oe.toRoom
+          })),
+          settledRoom: lastEv?.toRoom || null,
+          witnessedList: Array.from(witnessedMap.entries()).map(([text, kind]) => ({ text, kind })),
+          witnessedByList: Array.from(witnessedBySet)
+        });
+      }
+    }
+
+    const soloVisits = (gmState?.soloVisits || [])
+      .filter(v => v.npcId === actorKey || v.npcName === meta.name)
+      .map(v => `${v.room} (R${v.round})`);
+
+    return {
+      ...meta,
+      soloVisitsText: soloVisits.length > 0 ? soloVisits.join(', ') : 'None yet',
+      roomsVisitedText: visitedRooms.length > 0 ? visitedRooms.join(', ') : meta.currentRoom,
+      allPeopleSeen: Array.from(seenPeople),
+      rounds
+    };
+  }
+
+  /**
+   * Builds the Round-by-Round Master Witness Sheet showing every active character's moves and sightings per round.
+   * @param {Object} gmState
+   * @param {Object} [options]
+   * @param {string|number} [options.roundFilter='all']
+   * @param {boolean} [options.entriesOnly=false]
+   * @param {Scene} [scene=canvas?.scene]
+   */
+  static buildRoundWitnessMatrix(gmState, { roundFilter = 'all', entriesOnly = false } = {}, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const chars = this.getTrackedCharacters(gmState, activeScene);
+    const events = gmState?.trackingEvents || [];
+    const maxRound = Math.max(this.getCurrentRound(gmState), ...events.map(e => e.round || 1), 0);
+
+    const parsedFilter = roundFilter === 'all' || roundFilter == null ? null : Number(roundFilter);
+    const targetRounds = [];
+    for (let r = maxRound; r >= 1; r--) {
+      if (parsedFilter && r !== parsedFilter) continue;
+      targetRounds.push(r);
+    }
+
+    const histories = new Map();
+    for (const c of chars) {
+      histories.set(c.actorKey, this.getCharacterHistory(c.actorKey, gmState, activeScene));
+    }
+
+    const result = [];
+    for (const r of targetRounds) {
+      const roundRows = [];
+      for (const c of chars) {
+        const hist = histories.get(c.actorKey);
+        const rData = hist?.rounds?.find(x => x.round === r);
+        if (!rData) continue;
+
+        const hasEntryMove = rData.moves.some(m => m.summary.startsWith('Entered') || m.summary.startsWith('Passed'));
+        const filteredWitnessed = entriesOnly
+          ? rData.witnessedList.filter(w => w.kind === 'entry')
+          : rData.witnessedList;
+
+        if (entriesOnly && !hasEntryMove && filteredWitnessed.length === 0) continue;
+
+        roundRows.push({
+          actorKey: c.actorKey,
+          name: c.name,
+          role: c.role,
+          tokenColor: c.tokenColor,
+          isNPC: c.isNPC,
+          moves: rData.moves,
+          witnessedList: filteredWitnessed,
+          witnessedByList: rData.witnessedByList,
+          isUnwitnessed: rData.witnessedByList.length === 0
+        });
+      }
+      if (roundRows.length > 0) {
+        result.push({ round: r, rows: roundRows });
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Searches the Tracking & Witness Sheet for any actor name or room name, returning:
+   * - subjectSightings: every move/entry matching query + who witnessed them
+   * - asWitnessSightings: every instance where an actor matching query witnessed someone else enter/pass
+   * @param {Object} gmState
+   * @param {Object} [options]
+   * @param {string} [options.query='']
+   * @param {string|number} [options.roundFilter='all']
+   * @param {boolean} [options.entriesOnly=false]
+   * @param {Scene} [scene=canvas?.scene]
+   */
+  static searchTrackingSheet(gmState, { query = '', roundFilter = 'all', entriesOnly = false } = {}, scene = canvas?.scene) {
+    const cleanQuery = String(query || '').trim().toLowerCase();
+    const events = gmState?.trackingEvents || [];
+    const parsedRound = roundFilter === 'all' || roundFilter == null ? null : Number(roundFilter);
+
+    if (!cleanQuery) {
+      return { query: '', subjectSightings: [], asWitnessSightings: [] };
+    }
+
+    const subjectSightings = [];
+    const asWitnessSightings = [];
+
+    for (const ev of events) {
+      if (parsedRound && ev.round !== parsedRound) continue;
+      const isEntry = ev.action === 'entered' || Boolean(ev.viaHallway);
+      if (entriesOnly && !isEntry) continue;
+
+      const actorMatch = String(ev.actorName || '').toLowerCase().includes(cleanQuery);
+      const roomMatch =
+        String(ev.toRoom || '').toLowerCase().includes(cleanQuery) ||
+        String(ev.fromRoom || '').toLowerCase().includes(cleanQuery) ||
+        String(ev.viaHallway || '').toLowerCase().includes(cleanQuery);
+
+      if (actorMatch || roomMatch) {
+        const destList = (ev.destWitnesses || []).map(w => `${w.name} (in ${w.room})`);
+        const transitList = (ev.transitWitnesses || []).map(w => `${w.name} (in ${ev.viaHallway || w.room})`);
+        const allWit = Array.from(new Set([...destList, ...transitList]));
+        subjectSightings.push({
+          round: ev.round,
+          actorKey: ev.actorKey,
+          actorName: ev.actorName,
+          tokenColor: ev.tokenColor,
+          sourceLabel: this.#formatSourceLabel(ev.source),
+          isManual: ev.source === 'gm_manual',
+          movementText: this.#formatEventMoveSummary(ev),
+          destWitnessText: destList.join(', '),
+          transitWitnessText: transitList.join(', '),
+          witnessesSummary: allWit.length > 0 ? allWit.join(', ') : 'Unwitnessed',
+          isUnwitnessed: allWit.length === 0,
+          isSoloWeaponVisit: Boolean(ev.isSoloWeaponVisit),
+          toRoom: ev.toRoom
+        });
+      }
+
+      if (!actorMatch) {
+        const matchingDest = (ev.destWitnesses || []).filter(w =>
+          String(w.name || '').toLowerCase().includes(cleanQuery)
+        );
+        const matchingTransit = (ev.transitWitnesses || []).filter(w =>
+          String(w.name || '').toLowerCase().includes(cleanQuery)
+        );
+        for (const w of matchingTransit) {
+          asWitnessSightings.push({
+            round: ev.round,
+            witnessName: w.name,
+            witnessRoom: ev.viaHallway || w.room,
+            subjectName: ev.actorName,
+            subjectColor: ev.tokenColor,
+            detailText: `Saw ${ev.actorName} pass through ${ev.viaHallway || w.room} toward ${ev.toRoom}`,
+            sourceLabel: this.#formatSourceLabel(ev.source)
+          });
+        }
+        for (const w of matchingDest) {
+          const verb = ev.action === 'entered' ? `enter ${ev.toRoom}` : `in ${ev.toRoom}`;
+          asWitnessSightings.push({
+            round: ev.round,
+            witnessName: w.name,
+            witnessRoom: w.room,
+            subjectName: ev.actorName,
+            subjectColor: ev.tokenColor,
+            detailText: `Saw ${ev.actorName} ${verb}${ev.fromRoom && ev.action === 'entered' ? ` (from ${ev.fromRoom})` : ''}`,
+            sourceLabel: this.#formatSourceLabel(ev.source)
+          });
+        }
+      }
+    }
+
+    return {
+      query: String(query || '').trim(),
+      subjectSightings: subjectSightings.reverse(),
+      asWitnessSightings: asWitnessSightings.reverse()
+    };
   }
 
   // --- FORMAL ACCUSATIONS & NOTEBOOK ---
