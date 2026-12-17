@@ -57,6 +57,16 @@ export class Engine {
       range: { min: 0.0, max: 2.0, step: 0.1 }
     });
 
+    game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.HOST_GROUP_AFFINITY, {
+      name: 'Lord Hintz Group Affinity',
+      hint: 'How strongly Lord Hintz favors accompanying departing groups and entering rooms with 2+ people (0.0 = independent, 0.65 = default gregarious host, 1.0 = maximum crowd safety).',
+      scope: 'world',
+      config: true,
+      type: Number,
+      default: HINTZ_MANOR.DEFAULTS.HOST_GROUP_AFFINITY,
+      range: { min: 0.0, max: 1.0, step: 0.05 }
+    });
+
     game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE, {
       name: 'Auto-Run NPC Manor Phase Each Round',
       hint: 'If enabled, all active NPCs automatically execute one movement round whenever Foundry Combat advances to a new round.',
@@ -93,15 +103,14 @@ export class Engine {
   }
 
   /**
-   * Builds the default room-to-weapon manifest: every weapon-eligible space gets
-   * 'Candlestick' plus its space-specific defaultItems.
+   * Builds the default room-to-weapon manifest using each weapon-eligible Clue room's thematic defaultItems.
    * @returns {Object}
    */
   static buildDefaultRoomItems() {
     const manifest = {};
     for (const space of MANOR_SPACES) {
       if (!space.weaponEligible) continue;
-      const itemNames = ['Candlestick', ...(space.defaultItems || [])];
+      const itemNames = [...(space.defaultItems || [])];
       manifest[space.name] = itemNames.map(name => ({
         id: foundry?.utils?.randomID ? foundry.utils.randomID() : `${space.name}-${name}-${Math.random().toString(36).slice(2, 8)}`,
         name,
@@ -381,8 +390,11 @@ export class Engine {
         for (const [roomName, items] of Object.entries(cloned)) {
           if (!weaponEligibleSet.has(roomName)) continue;
           nextItems[roomName] = (items || [])
-            .filter(it => it.status !== 'hidden_murder_weapon')
+            .filter(it => it.status !== 'hidden_murder_weapon' && it.name !== 'Candlestick')
             .map(it => ({ ...it, status: 'available', originRoom: roomName }));
+          if (nextItems[roomName].length === 0 && defaults[roomName]) {
+            nextItems[roomName] = defaults[roomName];
+          }
         }
       }
       for (const [roomName, defItems] of Object.entries(defaults)) {
@@ -2049,6 +2061,22 @@ export class Engine {
     const coTravelProb = readSetting(HINTZ_MANOR.SETTINGS.CO_TRAVEL_PROBABILITY, HINTZ_MANOR.DEFAULTS.CO_TRAVEL_PROBABILITY);
     const allyCoTravelProb = HINTZ_MANOR.DEFAULTS.ALLY_CO_TRAVEL_PROBABILITY ?? 0.4;
     const noveltyWeight = readSetting(HINTZ_MANOR.SETTINGS.NOVELTY_WEIGHT, HINTZ_MANOR.DEFAULTS.NOVELTY_WEIGHT);
+    const rawHostAffinity = Number(readSetting(HINTZ_MANOR.SETTINGS.HOST_GROUP_AFFINITY, HINTZ_MANOR.DEFAULTS.HOST_GROUP_AFFINITY));
+    const hostGroupAffinity = Number.isFinite(rawHostAffinity)
+      ? Math.max(0, Math.min(1, rawHostAffinity))
+      : (HINTZ_MANOR.DEFAULTS.HOST_GROUP_AFFINITY ?? 0.65);
+    const isHost = npcId === 'lord-hintz';
+
+    const getProjectedOccupants = (roomName) => {
+      if (options.projectedOccupantsByRoom instanceof Map) {
+        return (options.projectedOccupantsByRoom.get(roomName) || []).filter(o => o.tokenId !== doc?.id);
+      }
+      return this.getTokensInRoom(roomName, doc?.id, scene).map(t => ({
+        tokenId: t.id,
+        name: t.name,
+        isPlayer: this.isPlayerToken(t)
+      }));
+    };
 
     const turnLogs = gmState?.turnLogs || [];
     const currentRound = options.currentRound ?? this.getCurrentRound(gmState);
@@ -2185,12 +2213,20 @@ export class Engine {
       }
     }
 
-    // Priority 3: Ally, Player & Neutral Co-Travel (rivals never co-travel)
+    // Priority 3: Host Entourage Co-Travel (safe groups of 2+) & Ally / Player / Neutral Co-Travel
     if (!decided) {
       const playerCoTravelProb = HINTZ_MANOR.DEFAULTS.PLAYER_CO_TRAVEL_PROBABILITY ?? 0.25;
       const baselineRooms = gmState?.lastRoundRooms || {};
 
       const recentPartners = new Map();
+      for (const p of options.plannedThisRound || []) {
+        if (!p || p.tokenId === doc?.id || p.actorName === npc.name) continue;
+        recentPartners.set(p.tokenId, {
+          latestRoom: p.toRoom,
+          name: p.actorName,
+          sharedPrev: p.fromRoom === currentRoom || baselineRooms[p.tokenId] === currentRoom
+        });
+      }
       for (let i = turnLogs.length - 1; i >= 0; i--) {
         const log = turnLogs[i];
         if (log.round < currentRound - 1) break;
@@ -2222,35 +2258,69 @@ export class Engine {
           l => l.round >= currentRound - 1 && l.tokenId === pt.id && l.room === currentRoom
         );
         if (!sharedViaBaseline && !sharedViaLog) continue;
-        if (this.getTokensInRoom(playerNowRoom, doc?.id, scene).length >= 3) continue;
+        if (!isHost && this.getTokensInRoom(playerNowRoom, doc?.id, scene).length >= 3) continue;
         playerCandidates.push({ latestRoom: playerNowRoom, name: pt.name || 'Investigator' });
       }
 
-      if (allyCandidates.length > 0 && Math.random() < allyCoTravelProb) {
-        const partner = allyCandidates[Math.floor(Math.random() * allyCandidates.length)];
-        const opt = optionByRoom.get(partner.latestRoom);
-        suggestedRoom = opt.room;
-        viaHallway = opt.viaHallway;
-        pathReason = `Co-traveling with ally ${partner.name}`;
-        decided = true;
-      } else if (playerCandidates.length > 0 && Math.random() < playerCoTravelProb) {
-        const playerPartner = playerCandidates[Math.floor(Math.random() * playerCandidates.length)];
-        const opt = optionByRoom.get(playerPartner.latestRoom);
-        suggestedRoom = opt.room;
-        viaHallway = opt.viaHallway;
-        pathReason = `Traveling with ${playerPartner.name}`;
-        decided = true;
-      } else if (neutralCandidates.length > 0 && Math.random() < coTravelProb) {
-        const partner = neutralCandidates[Math.floor(Math.random() * neutralCandidates.length)];
-        const opt = optionByRoom.get(partner.latestRoom);
-        suggestedRoom = opt.room;
-        viaHallway = opt.viaHallway;
-        pathReason = `Following ${partner.name}`;
-        decided = true;
+      if (isHost && hostGroupAffinity > 0) {
+        const destRooms = Array.from(
+          new Set([...coCandidates.map(c => c.latestRoom), ...playerCandidates.map(c => c.latestRoom)])
+        );
+        const safeDests = [];
+        for (const r of destRooms) {
+          if (!optionByRoom.has(r)) continue;
+          const proj = getProjectedOccupants(r);
+          if (proj.length >= 2 || proj.some(o => o.isPlayer)) {
+            safeDests.push({ room: r, count: proj.length + (proj.some(o => o.isPlayer) ? 1 : 0) });
+          }
+        }
+        const nonTransitSafe = safeDests.filter(d => !TRANSIT_SPACES.includes(d.room));
+        const pool = nonTransitSafe.length > 0 ? nonTransitSafe : safeDests;
+        const hostCoTravelProb = Math.min(0.85, hostGroupAffinity * 0.85);
+        if (pool.length > 0 && Math.random() < hostCoTravelProb) {
+          const totalPool = pool.reduce((sum, d) => sum + d.count, 0);
+          let rRoll = Math.random() * totalPool;
+          let pickedDest = pool[pool.length - 1];
+          for (const d of pool) {
+            rRoll -= d.count;
+            if (rRoll <= 0) {
+              pickedDest = d;
+              break;
+            }
+          }
+          const opt = optionByRoom.get(pickedDest.room);
+          suggestedRoom = opt.room;
+          viaHallway = opt.viaHallway;
+          pathReason = `Accompanying company to ${opt.room}`;
+          decided = true;
+        }
+      } else if (!isHost) {
+        if (allyCandidates.length > 0 && Math.random() < allyCoTravelProb) {
+          const partner = allyCandidates[Math.floor(Math.random() * allyCandidates.length)];
+          const opt = optionByRoom.get(partner.latestRoom);
+          suggestedRoom = opt.room;
+          viaHallway = opt.viaHallway;
+          pathReason = `Co-traveling with ally ${partner.name}`;
+          decided = true;
+        } else if (playerCandidates.length > 0 && Math.random() < playerCoTravelProb) {
+          const playerPartner = playerCandidates[Math.floor(Math.random() * playerCandidates.length)];
+          const opt = optionByRoom.get(playerPartner.latestRoom);
+          suggestedRoom = opt.room;
+          viaHallway = opt.viaHallway;
+          pathReason = `Traveling with ${playerPartner.name}`;
+          decided = true;
+        } else if (neutralCandidates.length > 0 && Math.random() < coTravelProb) {
+          const partner = neutralCandidates[Math.floor(Math.random() * neutralCandidates.length)];
+          const opt = optionByRoom.get(partner.latestRoom);
+          suggestedRoom = opt.room;
+          viaHallway = opt.viaHallway;
+          pathReason = `Following ${partner.name}`;
+          decided = true;
+        }
       }
     }
 
-    // Priority 4: Purely organic Role Routine + Novelty + Player affinity + Relationship weighting (no pull toward Hintz)
+    // Priority 4: Organic Role Routine + Novelty + Host Social Group Pull + Player Affinity + Relationships
     if (!decided && reachableOptions.length > 0) {
       const npcLogs = turnLogs.filter(l => l.tokenId === doc?.id || l.actorName === npc.name);
       const visited = new Set(npcLogs.map(l => l.room));
@@ -2268,9 +2338,21 @@ export class Engine {
 
         if (opt.room === currentRoom) {
           if (!TRANSIT_SPACES.includes(currentRoom)) {
-            const curOccupants = this.getTokensInRoom(currentRoom, doc?.id, scene);
-            if (curOccupants.some(t => this.isPlayerToken(t))) {
-              w *= playerRoomMult;
+            if (isHost && hostGroupAffinity > 0) {
+              const staying = getProjectedOccupants(currentRoom);
+              const hasSafeCompany = staying.length >= 2 || staying.some(o => o.isPlayer);
+              if (hasSafeCompany) {
+                if (consecutiveRounds <= 1) {
+                  w = Math.max(w, 0.07 + hostGroupAffinity * 0.55);
+                } else if (consecutiveRounds === 2) {
+                  w = Math.max(w, 0.02 + hostGroupAffinity * 0.22);
+                }
+              }
+            } else {
+              const curOccupants = this.getTokensInRoom(currentRoom, doc?.id, scene);
+              if (curOccupants.some(t => this.isPlayerToken(t))) {
+                w *= playerRoomMult;
+              }
             }
           }
         } else {
@@ -2281,18 +2363,37 @@ export class Engine {
             w *= 1.1;
           }
 
-          const occupants = this.getTokensInRoom(opt.room, doc?.id, scene);
-          const hasPlayer = occupants.some(t => this.isPlayerToken(t));
-          const hasAlly = occupants.some(
-            t => !this.isPlayerToken(t) && this.getRelationship(npc.name, t.name, gmState) === 'ally'
-          );
-          const hasRival = occupants.some(
-            t => !this.isPlayerToken(t) && this.getRelationship(npc.name, t.name, gmState) === 'rival'
-          );
-          if (hasPlayer) w *= playerRoomMult;
-          if (hasAlly) w *= 1.4;
-          if (hasRival) w *= occupants.length <= 1 ? 0.15 : 0.6;
-          if (occupants.length >= 3) w *= hasPlayer ? 0.7 : 0.5;
+          if (isHost) {
+            const proj = getProjectedOccupants(opt.room);
+            const count = proj.length;
+            const hasProjPlayer = proj.some(o => o.isPlayer);
+            if (hasProjPlayer) w *= playerRoomMult;
+            if (hostGroupAffinity > 0) {
+              if (count >= 2) {
+                const rawBoost = 1 + hostGroupAffinity * (1.8 + Math.min(2, count - 2) * 0.35);
+                w *= TRANSIT_SPACES.includes(opt.room) ? (1 + (rawBoost - 1) * 0.35) : rawBoost;
+              } else if (count === 1 && hasProjPlayer) {
+                w *= 1 + hostGroupAffinity * 0.6;
+              } else if (count === 1 && !hasProjPlayer) {
+                w *= Math.max(0.1, 1 - hostGroupAffinity * 0.45);
+              } else {
+                w *= Math.max(0.1, 1 - hostGroupAffinity * 0.5);
+              }
+            }
+          } else {
+            const occupants = this.getTokensInRoom(opt.room, doc?.id, scene);
+            const hasPlayer = occupants.some(t => this.isPlayerToken(t));
+            const hasAlly = occupants.some(
+              t => !this.isPlayerToken(t) && this.getRelationship(npc.name, t.name, gmState) === 'ally'
+            );
+            const hasRival = occupants.some(
+              t => !this.isPlayerToken(t) && this.getRelationship(npc.name, t.name, gmState) === 'rival'
+            );
+            if (hasPlayer) w *= playerRoomMult;
+            if (hasAlly) w *= 1.4;
+            if (hasRival) w *= occupants.length <= 1 ? 0.15 : 0.6;
+            if (occupants.length >= 3) w *= hasPlayer ? 0.7 : 0.5;
+          }
         }
 
         return { opt, weight: Math.max(0.01, w) };
@@ -2866,19 +2967,62 @@ export class Engine {
 
       const movingIds = new Set(movingTokens.map(t => t.id));
       const reservedCells = new Set();
+      const projectedOccupantsByRoom = new Map();
+      const addProjected = (roomName, entry) => {
+        if (!roomName) return;
+        if (!projectedOccupantsByRoom.has(roomName)) projectedOccupantsByRoom.set(roomName, []);
+        projectedOccupantsByRoom.get(roomName).push(entry);
+      };
+
       for (const doc of allTokenDocs) {
         if (!doc.hidden && !movingIds.has(doc.id)) {
           reservedCells.add(`${doc.x},${doc.y},${doc.elevation ?? 0}`);
+          addProjected(this.getRoomAt(doc), {
+            tokenId: doc.id,
+            name: doc.name,
+            isPlayer: this.isPlayerToken(doc)
+          });
         }
       }
 
+      // Plan Guests & Staff in shuffled order first, then plan Lord Hintz LAST so he sees group destinations
+      const nonHostTokens = [];
+      const hostTokens = [];
+      for (const tok of movingTokens) {
+        if (this.getNpcIdForToken(tok) === 'lord-hintz') hostTokens.push(tok);
+        else nonHostTokens.push(tok);
+      }
+      for (let i = nonHostTokens.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [nonHostTokens[i], nonHostTokens[j]] = [nonHostTokens[j], nonHostTokens[i]];
+      }
+      const orderedMovingTokens = [...nonHostTokens, ...hostTokens];
+
       const planned = [];
-      for (const tokenDoc of movingTokens) {
+      const plannedThisRound = [];
+      for (const tokenDoc of orderedMovingTokens) {
         const doc = tokenDoc.document || tokenDoc;
         const fromRoom = this.getRoomAt(doc);
-        const plan = await this.planNPCMovement(doc, gmState, canvas.scene, { currentRound: nextRound });
+        const plan = await this.planNPCMovement(doc, gmState, canvas.scene, {
+          currentRound: nextRound,
+          plannedThisRound,
+          projectedOccupantsByRoom
+        });
         const targetRoom = plan.suggestedRoom || fromRoom;
         planned.push({ token: doc, fromRoom, plan, targetRoom });
+        plannedThisRound.push({
+          tokenId: doc.id,
+          npcId: this.getNpcIdForToken(doc),
+          actorName: doc.name,
+          fromRoom,
+          toRoom: targetRoom,
+          viaHallway: plan.viaHallway
+        });
+        addProjected(targetRoom, {
+          tokenId: doc.id,
+          name: doc.name,
+          isPlayer: false
+        });
       }
 
       // Reserve staying tokens' cells BEFORE assigning cells to moving tokens to prevent stacking

@@ -8,6 +8,7 @@ export const HINTZ_MANOR = {
   SETTINGS: {
     PUBLIC_STATE: 'publicState',
     CO_TRAVEL_PROBABILITY: 'coTravelProbability',
+    HOST_GROUP_AFFINITY: 'hostGroupAffinity',
     NOVELTY_WEIGHT: 'noveltyWeight',
     AUTO_EXECUTE_NPC_MOVE: 'autoExecuteNPCMove'
   },
@@ -23,6 +24,7 @@ export const HINTZ_MANOR = {
     ALLY_CO_TRAVEL_PROBABILITY: 0.4,
     PLAYER_CO_TRAVEL_PROBABILITY: 0.25,
     PLAYER_ROOM_WEIGHT_MULTIPLIER: 1.35,
+    HOST_GROUP_AFFINITY: 0.65,
     NOVELTY_WEIGHT: 0.7,
     AUTO_EXECUTE_NPC_MOVE: true,
     MAX_TRANSIT_SQUARES: 8.5
