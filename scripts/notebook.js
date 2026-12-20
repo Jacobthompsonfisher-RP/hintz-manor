@@ -34,6 +34,11 @@ export class DetectiveNotebook extends HandlebarsApplicationMixin(ApplicationV2)
     }
   };
 
+  render(options, _options) {
+    if (!Engine.isNotebookVisibleToUser()) return this;
+    return super.render(options, _options);
+  }
+
   async _prepareContext() {
     const notebook = Engine.getPlayerNotebook();
     const publicState = Engine.getPublicState();

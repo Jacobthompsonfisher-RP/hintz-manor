@@ -7,6 +7,7 @@ export const HINTZ_MANOR = {
   GM_CASE_JOURNAL_NAME: 'Hintz Manor — GM Case File',
   SETTINGS: {
     PUBLIC_STATE: 'publicState',
+    PLAYER_NOTEBOOK_ENABLED: 'playerNotebookEnabled',
     CO_TRAVEL_PROBABILITY: 'coTravelProbability',
     HOST_GROUP_AFFINITY: 'hostGroupAffinity',
     NOVELTY_WEIGHT: 'noveltyWeight',
@@ -15,16 +16,18 @@ export const HINTZ_MANOR = {
   FLAGS: {
     NPC_ID: 'npcId',
     FLOOR_KEY: 'floorKey',
+    STAIR_ID: 'stairId',
     NOTEBOOK: 'detectiveNotebook',
     CASE_DATA: 'caseData',
     ACCUSATION: 'accusation'
   },
   DEFAULTS: {
+    PLAYER_NOTEBOOK_ENABLED: false,
     CO_TRAVEL_PROBABILITY: 0.15,
     ALLY_CO_TRAVEL_PROBABILITY: 0.4,
     PLAYER_CO_TRAVEL_PROBABILITY: 0.25,
     PLAYER_ROOM_WEIGHT_MULTIPLIER: 1.35,
-    HOST_GROUP_AFFINITY: 0.65,
+    HOST_GROUP_AFFINITY: 0.5,
     NOVELTY_WEIGHT: 0.7,
     AUTO_EXECUTE_NPC_MOVE: true,
     MAX_TRANSIT_SQUARES: 8.5
@@ -700,6 +703,54 @@ export const TRANSIT_SPACES = [
   'Staff Hallway',
   'Landing',
   'Roof Terrace'
+];
+
+export const STAIR_ZONES = [
+  {
+    id: 'central-1f-2f',
+    name: 'Stairs: Central Staircase (1F ↔ 2F)',
+    behaviorName: 'Use Central Staircase (1F ↔ 2F)',
+    floorKeys: ['Hintz1f', 'Hintz2fa'],
+    elevation: { bottom: 0, top: 20 },
+    color: '#d4af37',
+    shapes: [{ x: 1600, y: 2500, width: 200, height: 300 }]
+  },
+  {
+    id: 'central-2f-roof',
+    name: 'Stairs: Central Roof Stairs (2F ↔ Roof)',
+    behaviorName: 'Use Central Roof Stairs (2F ↔ Roof)',
+    floorKeys: ['Hintz2fa', 'HintzRoof'],
+    elevation: { bottom: 10, top: 30 },
+    color: '#d4af37',
+    shapes: [{ x: 1400, y: 2500, width: 200, height: 300 }]
+  },
+  {
+    id: 'kitchen-stairs',
+    name: 'Stairs: Kitchen Staircase (Basement ↔ 1F ↔ 2F)',
+    behaviorName: 'Use Kitchen Staircase (Basement ↔ 1F ↔ 2F)',
+    floorKeys: ['HintzBasement', 'Hintz1f', 'Hintz2fa'],
+    elevation: { bottom: -10, top: 20 },
+    color: '#d4af37',
+    shapes: [{ x: 800, y: 3300, width: 300, height: 200 }]
+  },
+  {
+    id: 'library-spiral',
+    name: 'Stairs: Library Spiral Staircase (1F ↔ 2F ↔ Roof)',
+    behaviorName: 'Use Library Spiral Staircase (1F ↔ 2F ↔ Observatory)',
+    floorKeys: ['Hintz1f', 'Hintz2fa', 'HintzRoof'],
+    elevation: { bottom: 0, top: 30 },
+    color: '#d4af37',
+    shapes: [{ x: 2300, y: 1900, width: 200, height: 200 }]
+  },
+  {
+    id: 'outdoor-basement',
+    name: 'Stairs: Outdoor Basement Stairs (Basement ↔ 1F)',
+    behaviorName: 'Use Outdoor Basement Stairs (Basement ↔ 1F)',
+    floorKeys: ['HintzBasement', 'Hintz1f'],
+    elevation: { bottom: -10, top: 10 },
+    color: '#d4af37',
+    shapes: [{ x: 1600, y: 1400, width: 200, height: 200 }]
+  }
 ];
 
 export const PUBLIC_GATHERING_ROOMS = [

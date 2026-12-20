@@ -57,6 +57,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       clearTrackingSearch: GMMysteryPanel._onClearTrackingSearch,
       toggleTrackingEntriesOnly: GMMysteryPanel._onToggleTrackingEntriesOnly,
       toggleAutoNpcMove: GMMysteryPanel._onToggleAutoNpcMove,
+      togglePlayerNotebook: GMMysteryPanel._onTogglePlayerNotebook,
       announceBody: GMMysteryPanel._onAnnounceBody,
       resetMystery: GMMysteryPanel._onResetMystery,
       toggleItemLooted: GMMysteryPanel._onToggleItemLooted,
@@ -257,6 +258,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       nextManorRound: (gmState.manorRound || 1) + 1,
       canAdvanceRound: isActiveRoundPhase,
       autoExecuteNpcMove: Boolean(game.settings.get(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE)),
+      playerNotebookEnabled: Engine.isPlayerNotebookEnabled(),
       isSetup: gmState.phase === HINTZ_MANOR.PHASES.SETUP,
       isPreMurder: gmState.phase === HINTZ_MANOR.PHASES.PRE_MURDER,
       isWeaponHiding: gmState.phase === HINTZ_MANOR.PHASES.WEAPON_HIDING,
@@ -477,6 +479,17 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
 
   static async _onToggleAutoNpcMove(_event, target) {
     await game.settings.set(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE, Boolean(target.checked));
+    this.render();
+  }
+
+  static async _onTogglePlayerNotebook(_event, target) {
+    const enabled = Boolean(target.checked);
+    await Engine.setPlayerNotebookEnabled(enabled);
+    ui.notifications.info(
+      enabled
+        ? `${HINTZ_MANOR.TITLE}: Detective Notebook is now visible to players.`
+        : `${HINTZ_MANOR.TITLE}: Detective Notebook is now hidden from players.`
+    );
     this.render();
   }
 

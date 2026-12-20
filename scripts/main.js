@@ -20,13 +20,36 @@ export class AppManager {
   }
 
   static openNotebook() {
+    if (!Engine.isNotebookVisibleToUser()) return;
     if (!this.notebook) this.notebook = new DetectiveNotebook();
     this.notebook.render({ force: true });
   }
 
   static refreshOpen() {
     if (this.gmPanel?.rendered) this.gmPanel.render();
-    if (this.notebook?.rendered) this.notebook.render();
+    if (this.notebook?.rendered) {
+      if (Engine.isNotebookVisibleToUser()) {
+        this.notebook.render();
+      } else {
+        this.notebook.close?.().catch(() => {});
+      }
+    }
+  }
+
+  static async syncNotebookVisibilityUI() {
+    if (!Engine.isNotebookVisibleToUser() && this.notebook?.rendered) {
+      await this.notebook.close?.().catch(() => {});
+    }
+    try {
+      if (ui?.controls?.render) {
+        ui.controls.render({ reset: true });
+      }
+    } catch {
+      ui?.controls?.render?.();
+    }
+    ui?.journal?.render?.();
+    ui?.settings?.render?.();
+    this.refreshOpen();
   }
 
   static async closeMurderOpportunityDialog() {
@@ -150,6 +173,11 @@ Hooks.once('ready', () => {
 
 // Right-hand sidebar directory header buttons (Journal, Actor, Scene, Settings)
 Hooks.on('renderJournalDirectory', (_app, html) => {
+  const root = html instanceof HTMLElement ? html : html?.[0];
+  if (!Engine.isNotebookVisibleToUser()) {
+    root?.querySelector('#hm-journal-notebook-btn')?.remove();
+    return;
+  }
   injectDirectoryHeaderButton(html, {
     id: 'hm-journal-notebook-btn',
     className: 'hintz-notebook-btn',
@@ -186,7 +214,12 @@ Hooks.on('renderSceneDirectory', (_app, html) => {
 
 Hooks.on('renderSettings', (_app, html) => {
   const root = html instanceof HTMLElement ? html : html?.[0];
-  if (!root || root.querySelector('#hm-settings-section')) return;
+  if (!root) return;
+  root.querySelector('#hm-settings-section')?.remove();
+
+  const showNotebook = Engine.isNotebookVisibleToUser();
+  const isGM = Boolean(game.user?.isGM);
+  if (!showNotebook && !isGM) return;
 
   const anchor = root.querySelector('#settings-documentation') || root.querySelector('#settings-game');
   if (!anchor) return;
@@ -194,10 +227,12 @@ Hooks.on('renderSettings', (_app, html) => {
   const section = document.createElement('div');
   section.id = 'hm-settings-section';
   section.innerHTML = `
-    <button type="button" class="hm-btn-secondary" id="hm-settings-notebook-btn">
-      <i class="fa-solid fa-book-skull"></i> Detective Notebook
-    </button>
-    ${game.user.isGM ? `
+    ${showNotebook ? `
+      <button type="button" class="hm-btn-secondary" id="hm-settings-notebook-btn">
+        <i class="fa-solid fa-book-skull"></i> Detective Notebook
+      </button>
+    ` : ''}
+    ${isGM ? `
       <button type="button" class="hm-btn-primary" id="hm-settings-gm-btn">
         <i class="fa-solid fa-masks-theater"></i> GM Mystery Control Center
       </button>
@@ -214,14 +249,18 @@ Hooks.on('getSceneControlButtons', (controls) => {
   const tokenTools = controls?.tokens?.tools;
   if (!tokenTools) return;
 
-  tokenTools.hintzNotebook = {
-    name: 'hintzNotebook',
-    title: 'Detective Notebook',
-    icon: 'fa-solid fa-book-skull',
-    button: true,
-    visible: true,
-    onChange: () => AppManager.openNotebook()
-  };
+  if (Engine.isNotebookVisibleToUser()) {
+    tokenTools.hintzNotebook = {
+      name: 'hintzNotebook',
+      title: 'Detective Notebook',
+      icon: 'fa-solid fa-book-skull',
+      button: true,
+      visible: true,
+      onChange: () => AppManager.openNotebook()
+    };
+  } else {
+    delete tokenTools.hintzNotebook;
+  }
 
   if (game.user.isGM) {
     tokenTools.hintzGMPanel = {
@@ -292,8 +331,12 @@ Hooks.on('createChatMessage', async (message) => {
   await Engine.handleAccusationMessage(message);
 });
 
-// Auto-refresh open panels when publicState, Manor Phase toggle, or GM Case File changes
+// Auto-refresh open panels when publicState, Notebook visibility, Manor Phase toggle, or GM Case File changes
 Hooks.on('updateSetting', (setting) => {
+  if (setting.key === `${HINTZ_MANOR.ID}.${HINTZ_MANOR.SETTINGS.PLAYER_NOTEBOOK_ENABLED}`) {
+    AppManager.syncNotebookVisibilityUI();
+    return;
+  }
   if (
     setting.key === `${HINTZ_MANOR.ID}.${HINTZ_MANOR.SETTINGS.PUBLIC_STATE}` ||
     setting.key === `${HINTZ_MANOR.ID}.${HINTZ_MANOR.SETTINGS.AUTO_EXECUTE_NPC_MOVE}`

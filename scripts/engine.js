@@ -8,6 +8,7 @@ import {
   PUBLIC_GATHERING_ROOMS,
   ROLE_ROOM_PREFERENCES,
   ROOM_GRAPH,
+  STAIR_ZONES,
   TRANSIT_PASS_GRAPH,
   TRANSIT_SPACES
 } from './data.js';
@@ -59,7 +60,7 @@ export class Engine {
 
     game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.HOST_GROUP_AFFINITY, {
       name: 'Lord Hintz Group Affinity',
-      hint: 'How strongly Lord Hintz favors accompanying departing groups and entering rooms with 2+ people (0.0 = independent, 0.65 = default gregarious host, 1.0 = maximum crowd safety).',
+      hint: 'How strongly Lord Hintz favors accompanying departing groups and entering rooms with 2+ people (0.0 = independent, 0.50 = default gregarious host, 1.0 = maximum crowd safety).',
       scope: 'world',
       config: true,
       type: Number,
@@ -74,6 +75,15 @@ export class Engine {
       config: true,
       type: Boolean,
       default: HINTZ_MANOR.DEFAULTS.AUTO_EXECUTE_NPC_MOVE
+    });
+
+    game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.PLAYER_NOTEBOOK_ENABLED, {
+      name: 'Reveal Detective Notebook to Players',
+      hint: 'When disabled, the Detective Notebook is hidden from non-GM players so the scavenger hunt does not reveal the murder mystery.',
+      scope: 'world',
+      config: true,
+      type: Boolean,
+      default: HINTZ_MANOR.DEFAULTS.PLAYER_NOTEBOOK_ENABLED
     });
 
     game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.PUBLIC_STATE, {
@@ -166,6 +176,44 @@ export class Engine {
   static async savePublicState(nextState) {
     if (!game.user.isGM) return;
     await game.settings.set(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.PUBLIC_STATE, nextState);
+  }
+
+  /**
+   * Returns true if the GM has unlocked the Detective Notebook for non-GM players.
+   * @returns {boolean}
+   */
+  static isPlayerNotebookEnabled() {
+    try {
+      return Boolean(
+        game?.settings?.get?.(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.PLAYER_NOTEBOOK_ENABLED)
+      );
+    } catch {
+      return Boolean(HINTZ_MANOR.DEFAULTS.PLAYER_NOTEBOOK_ENABLED);
+    }
+  }
+
+  /**
+   * Returns true if the specified user is allowed to see and open the Detective Notebook.
+   * GMs always have access; non-GM players only have access once enabled by the GM.
+   * @param {User} [user=game?.user]
+   * @returns {boolean}
+   */
+  static isNotebookVisibleToUser(user = game?.user) {
+    if (user?.isGM) return true;
+    return this.isPlayerNotebookEnabled();
+  }
+
+  /**
+   * Enables or hides the Detective Notebook for all non-GM players (GM only).
+   * @param {boolean} enabled
+   */
+  static async setPlayerNotebookEnabled(enabled) {
+    if (!game?.user?.isGM) return;
+    await game.settings.set(
+      HINTZ_MANOR.ID,
+      HINTZ_MANOR.SETTINGS.PLAYER_NOTEBOOK_ENABLED,
+      Boolean(enabled)
+    );
   }
 
   /**
@@ -507,6 +555,12 @@ export class Engine {
         solutionSummary: null,
         playerWitnessLogs: []
       });
+
+      try {
+        await this.setPlayerNotebookEnabled(false);
+      } catch {
+        // Ignore if setting not registered in headless mock
+      }
     });
 
     Hooks?.callAll?.('hintzManorMurderOpportunityChanged', null);
@@ -634,7 +688,16 @@ export class Engine {
           elevation
         };
 
-    const isSurfaceRegion = (name) => !name || name.toLowerCase().startsWith('unnamed') || name.endsWith('Floor Surface');
+    const isUtilityRegion = (rDoc, name) =>
+      !name ||
+      name.toLowerCase().startsWith('unnamed') ||
+      name.endsWith('Floor Surface') ||
+      name.startsWith('Stairs:') ||
+      rDoc?.getFlag?.(HINTZ_MANOR.ID, 'isStairZone') === true ||
+      Boolean(rDoc?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.STAIR_ID)) ||
+      Array.from(rDoc?.behaviors || []).some(
+        b => b?.type === 'changeLevel' || b?.type === 'teleportToken' || b?.type === 'defineSurface'
+      );
     const isDedicatedRoom = (name) => !TRANSIT_SPACES.includes(name);
 
     // 1. Test Scene Regions across all levels filtered to matching floor elevation
@@ -646,7 +709,7 @@ export class Engine {
       for (const region of regionEntries) {
         const rDoc = region?.document || region;
         const regionName = (rDoc?.name || region?.name || '').trim();
-        if (isSurfaceRegion(regionName)) continue;
+        if (isUtilityRegion(rDoc, regionName)) continue;
 
         if (rDoc?.elevation && typeof rDoc.elevation.bottom === 'number' && typeof rDoc.elevation.top === 'number') {
           if (elevation < rDoc.elevation.bottom || elevation >= rDoc.elevation.top) continue;
@@ -702,7 +765,7 @@ export class Engine {
       const names = [];
       for (const region of doc.regions) {
         const name = region.name?.trim();
-        if (isSurfaceRegion(name)) continue;
+        if (isUtilityRegion(region, name)) continue;
         if (region.elevation && typeof region.elevation.bottom === 'number' && typeof region.elevation.top === 'number') {
           if (elevation < region.elevation.bottom || elevation >= region.elevation.top) continue;
         }
@@ -1694,10 +1757,26 @@ export class Engine {
     publicState.crimeRound = sol.murderRound;
     await this.savePublicState(publicState);
 
+    const notebookShown = this.isPlayerNotebookEnabled();
+    const guidanceHtml = notebookShown
+      ? `<p>Trace NPC movements, search rooms for missing or hidden items, and submit your formal accusation via your <em>Detective Notebook</em>.</p>`
+      : `<p>Trace NPC movements, search rooms for missing or hidden items, and piece together who committed the crime, with what weapon, from which room, and where!</p>`;
+
     await ChatMessage.create({
       speaker: { alias: HINTZ_MANOR.TITLE },
-      content: `<div class="hm-chat-alert"><h3><i class="fa-solid fa-skull"></i> Body Discovered in the ${sol.murderRoom}!</h3><p><strong>${sol.victimName}</strong> has been found slain in the <strong>${sol.murderRoom}</strong> (occurred Round ${sol.murderRound})!</p><p>Trace NPC movements, search rooms for missing or hidden items, and submit your formal accusation via your <em>Detective Notebook</em>.</p></div>`
+      content: `<div class="hm-chat-alert"><h3><i class="fa-solid fa-skull"></i> Body Discovered in the ${sol.murderRoom}!</h3><p><strong>${sol.victimName}</strong> has been found slain in the <strong>${sol.murderRoom}</strong> (occurred Round ${sol.murderRound})!</p>${guidanceHtml}</div>`
     });
+
+    if (!notebookShown) {
+      const gmIds = (game.users || []).filter(u => u.isGM).map(u => u.id);
+      if (gmIds.length > 0) {
+        await ChatMessage.create({
+          whisper: gmIds,
+          speaker: { alias: `${HINTZ_MANOR.TITLE} (GM Tip)` },
+          content: `<div class="hm-chat-alibi"><strong><i class="fa-solid fa-book-skull"></i> [GM Tip]</strong> The <em>Detective Notebook</em> is still hidden from players. Check <strong>Reveal Detective Notebook to Players</strong> in the GM Control Center whenever you are ready to unlock it.</div>`
+        });
+      }
+    }
   }
 
   // --- BATCH MANOR PHASE & ROLE-AWARE NPC MOVEMENT PLANNING ---
@@ -2064,7 +2143,7 @@ export class Engine {
     const rawHostAffinity = Number(readSetting(HINTZ_MANOR.SETTINGS.HOST_GROUP_AFFINITY, HINTZ_MANOR.DEFAULTS.HOST_GROUP_AFFINITY));
     const hostGroupAffinity = Number.isFinite(rawHostAffinity)
       ? Math.max(0, Math.min(1, rawHostAffinity))
-      : (HINTZ_MANOR.DEFAULTS.HOST_GROUP_AFFINITY ?? 0.65);
+      : (HINTZ_MANOR.DEFAULTS.HOST_GROUP_AFFINITY ?? 0.5);
     const isHost = npcId === 'lord-hintz';
 
     const getProjectedOccupants = (roomName) => {
@@ -2425,6 +2504,49 @@ export class Engine {
   }
 
   /**
+   * Returns true if canvas point (px, py) at targetElev lies inside any active Stair Zone footprint.
+   * @param {number} px
+   * @param {number} py
+   * @param {number} targetElev
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {boolean}
+   */
+  static isPointInStairZone(px, py, targetElev, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const { ox, oy } = Importer.getSceneOriginOffset(activeScene);
+    return Importer.isPointInStairZone(px, py, targetElev, ox, oy);
+  }
+
+  /**
+   * Returns the 4 perimeter line segments of every Stair Zone active at targetElev so automated NPC
+   * movement paths steer cleanly around staircases instead of crossing V14 changeLevel triggers.
+   * @param {number} targetElev
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Array<{c: number[]}>}
+   */
+  static #getStairBlockerSegments(targetElev, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const { ox, oy } = Importer.getSceneOriginOffset(activeScene);
+    const segs = [];
+    for (const stair of STAIR_ZONES) {
+      if (targetElev < stair.elevation.bottom || targetElev >= stair.elevation.top) continue;
+      for (const s of stair.shapes) {
+        const x1 = s.x + ox;
+        const y1 = s.y + oy;
+        const x2 = x1 + s.width;
+        const y2 = y1 + s.height;
+        segs.push(
+          { c: [x1, y1, x2, y1] },
+          { c: [x2, y1, x2, y2] },
+          { c: [x2, y2, x1, y2] },
+          { c: [x1, y2, x1, y1] }
+        );
+      }
+    }
+    return segs;
+  }
+
+  /**
    * Counts how many cardinal grid sides of cell (tx, ty) are sealed by solid non-door walls at targetElev.
    */
   static #countBlockingWallSides(tx, ty, gridSize, targetElev, scene) {
@@ -2544,13 +2666,14 @@ export class Engine {
           const cx = tx + gridSize / 2;
           const cy = ty + gridSize / 2;
           if (cx >= rect.x && cx < rect.x + rect.width && cy >= rect.y && cy < rect.y + rect.height) {
+            const inStair = this.isPointInStairZone(cx, cy, targetElev, activeScene) ? 1 : 0;
             const wallSides = this.#countBlockingWallSides(tx, ty, gridSize, targetElev, activeScene);
             const d2 = (cx - anchorX) ** 2 + (cy - anchorY) ** 2;
-            cells.push({ x: tx, y: ty, isPocket: wallSides >= 3 ? 1 : 0, d2 });
+            cells.push({ x: tx, y: ty, inStair, isPocket: wallSides >= 3 ? 1 : 0, d2 });
           }
         }
       }
-      cells.sort((a, b) => a.isPocket - b.isPocket || a.d2 - b.d2);
+      cells.sort((a, b) => a.inStair - b.inStair || a.isPocket - b.isPocket || a.d2 - b.d2);
 
       for (const cell of cells) {
         const key = `${cell.x},${cell.y},${targetElev}`;
@@ -2673,6 +2796,7 @@ export class Engine {
     }
 
     let bestCell = null;
+    let bestInStair = Infinity;
     let bestD2 = Infinity;
     for (const rect of shapes) {
       const minCol = Math.floor(rect.x / gridSize);
@@ -2686,8 +2810,10 @@ export class Engine {
           const cx = tx + gridSize / 2;
           const cy = ty + gridSize / 2;
           if (cx >= rect.x && cx < rect.x + rect.width && cy >= rect.y && cy < rect.y + rect.height) {
+            const inStair = this.isPointInStairZone(cx, cy, targetElev, activeScene) ? 1 : 0;
             const d2 = (cx - pt.x) ** 2 + (cy - pt.y) ** 2;
-            if (d2 < bestD2) {
+            if (inStair < bestInStair || (inStair === bestInStair && d2 < bestD2)) {
+              bestInStair = inStair;
               bestD2 = d2;
               bestCell = { x: tx, y: ty, elevation: targetElev, snapped: true };
             }
@@ -2717,13 +2843,14 @@ export class Engine {
 
     const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
     const walls = activeScene?.walls ? Array.from(activeScene.walls) : [];
-    const blockers = walls.filter(w => {
+    const wallBlockers = walls.filter(w => {
       if (!w || w.move === 0 || w.door === 1 || !Array.isArray(w.c)) return false;
       if (w.elevation && typeof w.elevation.bottom === 'number' && typeof w.elevation.top === 'number') {
         return targetElev >= w.elevation.bottom && targetElev < w.elevation.top;
       }
       return true;
     });
+    const blockers = [...wallBlockers, ...this.#getStairBlockerSegments(targetElev, activeScene)];
     if (blockers.length === 0) return null;
 
     const segClear = (p1, p2) =>
@@ -2748,6 +2875,7 @@ export class Engine {
           const ty = row * gridSize;
           const cM = { x: tx + gridSize / 2, y: ty + gridSize / 2 };
           if (cM.x >= rect.x && cM.x < rect.x + rect.width && cM.y >= rect.y && cM.y < rect.y + rect.height) {
+            if (this.isPointInStairZone(cM.x, cM.y, targetElev, activeScene)) continue;
             if (!segClear(cA, cM) || !segClear(cM, cB)) continue;
             const cost = Math.hypot(cM.x - cA.x, cM.y - cA.y) + Math.hypot(cB.x - cM.x, cB.y - cM.y);
             if (cost < bestCost) {
@@ -2807,8 +2935,30 @@ export class Engine {
       } else {
         const p1 = this.#findPortalBetween(fromRoom, toRoom, curPt, elev, activeScene);
         if (p1) {
-          rawWaypoints.push(this.#snapPointInsideRoom(p1, fromRoom, elev, activeScene));
-          rawWaypoints.push(this.#snapPointInsideRoom(p1, toRoom, elev, activeScene));
+          const fromSnap = this.#snapPointInsideRoom(p1, fromRoom, elev, activeScene);
+          const toSnap = this.#snapPointInsideRoom(p1, toRoom, elev, activeScene);
+          if (TRANSIT_SPACES.includes(fromRoom)) {
+            const preCorner = this.#findClearCornerInHallway(
+              { x: doc?.x ?? 0, y: doc?.y ?? 0 },
+              fromSnap,
+              fromRoom,
+              elev,
+              activeScene
+            );
+            if (preCorner) rawWaypoints.push(preCorner);
+          }
+          rawWaypoints.push(fromSnap);
+          rawWaypoints.push(toSnap);
+          if (TRANSIT_SPACES.includes(toRoom)) {
+            const postCorner = this.#findClearCornerInHallway(
+              toSnap,
+              { x: placement.x, y: placement.y },
+              toRoom,
+              elev,
+              activeScene
+            );
+            if (postCorner) rawWaypoints.push(postCorner);
+          }
         }
       }
     }

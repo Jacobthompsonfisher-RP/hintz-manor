@@ -1,4 +1,4 @@
-import { HINTZ_MANOR, MANOR_FLOORS, MANOR_SPACES, NPC_ROSTER } from './data.js';
+import { HINTZ_MANOR, MANOR_FLOORS, MANOR_SPACES, NPC_ROSTER, STAIR_ZONES } from './data.js';
 
 const WALL_PRESETS = {
   wall: { door: 0, ds: 0, move: 20, sight: 20, light: 20, sound: 20 },
@@ -166,6 +166,250 @@ export class Importer {
     const ox = scene.dimensions?.sceneX ?? Math.ceil((width * padding) / ppg) * ppg;
     const oy = scene.dimensions?.sceneY ?? Math.ceil((height * padding) / ppg) * ppg;
     return { ox, oy };
+  }
+
+  /**
+   * Returns true if canvas point (px, py) at targetElev falls inside any Stair Zone footprint.
+   * @param {number} px
+   * @param {number} py
+   * @param {number} targetElev
+   * @param {number} ox
+   * @param {number} oy
+   * @returns {boolean}
+   */
+  static isPointInStairZone(px, py, targetElev, ox = 0, oy = 0) {
+    for (const stair of STAIR_ZONES) {
+      if (targetElev < stair.elevation.bottom || targetElev >= stair.elevation.top) continue;
+      for (const s of stair.shapes) {
+        const sx = s.x + ox;
+        const sy = s.y + oy;
+        if (px >= sx && px < sx + s.width && py >= sy && py < sy + s.height) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Builds a Foundry V14 multi-level Stair Zone Region payload with an embedded Change Level behavior.
+   * @param {Object} stair
+   * @param {Scene} scene
+   * @param {number} ox
+   * @param {number} oy
+   * @returns {Object}
+   */
+  static buildStairRegionData(stair, scene, ox, oy) {
+    const regionFields = foundry.documents?.BaseRegion?.schema?.fields || {};
+    const levelDocs = Array.from(scene?.levels || []);
+    const levelIds = [];
+    for (const fk of stair.floorKeys) {
+      const floorSpec = MANOR_FLOORS.find(f => f.key === fk);
+      const levelDoc = levelDocs.find(
+        l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === fk || l.name === floorSpec?.name
+      );
+      if (levelDoc?.id) levelIds.push(levelDoc.id);
+    }
+
+    const regionData = {
+      name: stair.name,
+      color: stair.color,
+      shapes: stair.shapes.map(s => ({
+        type: 'rectangle',
+        x: s.x + ox,
+        y: s.y + oy,
+        width: s.width,
+        height: s.height
+      })),
+      flags: {
+        [HINTZ_MANOR.ID]: {
+          isStairZone: true,
+          [HINTZ_MANOR.FLAGS.STAIR_ID]: stair.id
+        }
+      }
+    };
+
+    if ('levels' in regionFields && levelIds.length > 0) {
+      regionData.levels = levelIds;
+    } else if ('level' in regionFields && levelIds.length > 0) {
+      regionData.level = levelIds[0];
+    }
+    if ('elevation' in regionFields) {
+      regionData.elevation = { bottom: stair.elevation.bottom, top: stair.elevation.top };
+    }
+    if ('visibility' in regionFields) {
+      regionData.visibility = CONST?.REGION_VISIBILITY?.LAYER ?? 0;
+    }
+
+    const hasChangeLevelType =
+      !globalThis.CONFIG?.RegionBehavior?.dataModels ||
+      'changeLevel' in globalThis.CONFIG.RegionBehavior.dataModels;
+    if (hasChangeLevelType) {
+      regionData.behaviors = [
+        {
+          name: stair.behaviorName,
+          type: 'changeLevel',
+          disabled: false,
+          system: {}
+        }
+      ];
+    }
+
+    return regionData;
+  }
+
+  /**
+   * Ensures all 5 multi-level Stair Zone Regions (and their V14 changeLevel behaviors) exist and match
+   * canonical shapes, level assignments, and elevation bounds on the scene.
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Promise<boolean>}
+   */
+  static async ensureStairRegions(scene = canvas?.scene) {
+    if (!game.user?.isGM || !scene) return false;
+
+    const { ox, oy } = this.getSceneOriginOffset(scene);
+    const regionFields = foundry.documents?.BaseRegion?.schema?.fields || {};
+    const currentRegions = Array.from(scene.regions || []);
+    const hasChangeLevelType =
+      !globalThis.CONFIG?.RegionBehavior?.dataModels ||
+      'changeLevel' in globalThis.CONFIG.RegionBehavior.dataModels;
+
+    const sameShapes = (actualShapes, expectedShapes) => {
+      const list = Array.from(actualShapes || []);
+      if (list.length !== expectedShapes.length) return false;
+      return expectedShapes.every((exp, idx) => {
+        const act = list[idx];
+        return (
+          act &&
+          (act.type === 'rectangle' || typeof act.x === 'number') &&
+          act.x === exp.x &&
+          act.y === exp.y &&
+          act.width === exp.width &&
+          act.height === exp.height
+        );
+      });
+    };
+
+    const sameLevelSet = (actualLevels, expectedIds) => {
+      if (!expectedIds || expectedIds.length === 0) return true;
+      const actIds = actualLevels instanceof Set
+        ? Array.from(actualLevels)
+        : Array.isArray(actualLevels)
+          ? actualLevels
+          : [];
+      if (actIds.length !== expectedIds.length) return false;
+      return expectedIds.every(id => actIds.includes(id));
+    };
+
+    const toCreate = [];
+    const toUpdate = [];
+    const behaviorsToEnsure = [];
+
+    for (const stair of STAIR_ZONES) {
+      const payload = this.buildStairRegionData(stair, scene, ox, oy);
+      const existing = currentRegions.find(
+        r =>
+          r.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.STAIR_ID) === stair.id ||
+          r.name === stair.name
+      );
+
+      if (!existing) {
+        toCreate.push({ stair, payload });
+        continue;
+      }
+
+      const patch = { _id: existing.id };
+      let needsUpdate = false;
+
+      if (!sameShapes(existing.shapes, payload.shapes)) {
+        patch.shapes = payload.shapes;
+        needsUpdate = true;
+      }
+      if (
+        'elevation' in regionFields &&
+        (existing.elevation?.bottom !== payload.elevation?.bottom ||
+          existing.elevation?.top !== payload.elevation?.top)
+      ) {
+        patch.elevation = payload.elevation;
+        needsUpdate = true;
+      }
+      if ('levels' in regionFields && payload.levels && !sameLevelSet(existing.levels, payload.levels)) {
+        patch.levels = payload.levels;
+        needsUpdate = true;
+      }
+      if (existing.getFlag?.(HINTZ_MANOR.ID, 'isStairZone') !== true) {
+        patch[`flags.${HINTZ_MANOR.ID}.isStairZone`] = true;
+        patch[`flags.${HINTZ_MANOR.ID}.${HINTZ_MANOR.FLAGS.STAIR_ID}`] = stair.id;
+        needsUpdate = true;
+      }
+
+      if (needsUpdate) {
+        toUpdate.push(patch);
+      }
+
+      if (hasChangeLevelType) {
+        const behaviors = Array.from(existing.behaviors || []);
+        const hasBehavior = behaviors.some(b => b?.type === 'changeLevel' && !b.disabled);
+        if (!hasBehavior) {
+          behaviorsToEnsure.push({ region: existing, stair });
+        }
+      }
+    }
+
+    let changed = false;
+
+    if (toCreate.length > 0) {
+      try {
+        await scene.createEmbeddedDocuments(
+          'Region',
+          toCreate.map(x => x.payload)
+        );
+        changed = true;
+      } catch (err) {
+        console.warn(`${HINTZ_MANOR.TITLE} | Stair Region batch create fallback:`, err);
+        for (const { stair, payload } of toCreate) {
+          const { behaviors, ...withoutBehaviors } = payload;
+          try {
+            const [createdRegion] = await scene.createEmbeddedDocuments('Region', [withoutBehaviors]);
+            changed = true;
+            if (createdRegion && behaviors?.length && typeof createdRegion.createEmbeddedDocuments === 'function') {
+              await createdRegion.createEmbeddedDocuments('RegionBehavior', behaviors).catch(bErr => {
+                console.warn(`${HINTZ_MANOR.TITLE} | Stair RegionBehavior warning (${stair.name}):`, bErr);
+              });
+            }
+          } catch (singleErr) {
+            console.warn(`${HINTZ_MANOR.TITLE} | Could not create Stair Region (${stair.name}):`, singleErr);
+          }
+        }
+      }
+    }
+
+    if (toUpdate.length > 0) {
+      await scene.updateEmbeddedDocuments('Region', toUpdate);
+      changed = true;
+    }
+
+    for (const { region, stair } of behaviorsToEnsure) {
+      const disabledExisting = Array.from(region.behaviors || []).find(b => b?.type === 'changeLevel' && b.disabled);
+      if (disabledExisting && typeof region.updateEmbeddedDocuments === 'function') {
+        await region.updateEmbeddedDocuments('RegionBehavior', [{ _id: disabledExisting.id, disabled: false }]).catch(() => {});
+        changed = true;
+      } else if (typeof region.createEmbeddedDocuments === 'function') {
+        await region
+          .createEmbeddedDocuments('RegionBehavior', [
+            {
+              name: stair.behaviorName,
+              type: 'changeLevel',
+              disabled: false,
+              system: {}
+            }
+          ])
+          .catch(() => {});
+        changed = true;
+      }
+    }
+
+    return changed;
   }
 
   /**
@@ -435,6 +679,62 @@ export class Importer {
     }
     if (shapeUpdates.length > 0) {
       await scene.updateEmbeddedDocuments('Region', shapeUpdates);
+      changed = true;
+    }
+
+    // 4b. Auto-sync all 5 Foundry V14 multi-level Stair Zone Regions (changeLevel behaviors)
+    if (await this.ensureStairRegions(scene)) {
+      changed = true;
+    }
+
+    // 4c. Backfill Basement-level outdoor north stairwell retaining walls ([1600..1800, 1400..1700]) if missing
+    const levelBasement = Array.from(scene.levels || []).find(
+      l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'HintzBasement' || l.name === 'Basement'
+    );
+    const isBasementWall = (w) =>
+      (levelBasement &&
+        (w.level === levelBasement.id ||
+          w.levels?.has?.(levelBasement.id) ||
+          (Array.isArray(w.levels) && w.levels.includes(levelBasement.id)))) ||
+      (w.elevation?.bottom === -10 && w.elevation?.top === 0);
+
+    const basementWalls = Array.from(scene.walls || []).filter(isBasementWall);
+    const expectedRetainingSegments = [
+      [1600, 1700, 1600, 1400],
+      [1600, 1400, 1800, 1400],
+      [1800, 1400, 1800, 1700]
+    ];
+    const hasSameSegment = (w, [ax, ay, bx, by]) => {
+      if (!Array.isArray(w.c)) return false;
+      const [x1, y1, x2, y2] = w.c;
+      return (
+        (x1 === ax + ox && y1 === ay + oy && x2 === bx + ox && y2 === by + oy) ||
+        (x1 === bx + ox && y1 === by + oy && x2 === ax + ox && y2 === ay + oy)
+      );
+    };
+    const missingRetaining = expectedRetainingSegments.filter(
+      seg => !basementWalls.some(w => hasSameSegment(w, seg))
+    );
+    if (missingRetaining.length > 0) {
+      const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
+      const bScope = {};
+      if ('levels' in wallFields && levelBasement) bScope.levels = [levelBasement.id];
+      else if ('level' in wallFields && levelBasement) bScope.level = levelBasement.id;
+      if ('elevation' in wallFields) bScope.elevation = { bottom: -10, top: 0 };
+      const wp = WALL_PRESETS.wall;
+      await scene.createEmbeddedDocuments(
+        'Wall',
+        missingRetaining.map(([x1, y1, x2, y2]) => ({
+          c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
+          door: wp.door,
+          ds: wp.ds,
+          move: wp.move,
+          sight: wp.sight,
+          light: wp.light,
+          sound: wp.sound,
+          ...bScope
+        }))
+      );
       changed = true;
     }
 
@@ -952,6 +1252,7 @@ export class Importer {
 
     try {
       await scene.createEmbeddedDocuments('Region', regionDocs);
+      await this.ensureStairRegions(scene);
     } catch (regionErr) {
       console.warn(`${HINTZ_MANOR.TITLE} | Could not create Regions automatically:`, regionErr);
       ui.notifications.warn(`${HINTZ_MANOR.TITLE}: Scene created, but Regions skipped (${regionErr.message}).`);
@@ -1321,11 +1622,12 @@ export class Importer {
           const cx = tx + gridSize / 2;
           const cy = ty + gridSize / 2;
           if (cx >= rect.x && cx < rect.x + rect.width && cy >= rect.y && cy < rect.y + rect.height) {
-            cells.push({ x: tx, y: ty, d2: (cx - focusX) ** 2 + (cy - focusY) ** 2 });
+            const inStair = this.isPointInStairZone(cx, cy, elevation, ox, oy) ? 1 : 0;
+            cells.push({ x: tx, y: ty, inStair, d2: (cx - focusX) ** 2 + (cy - focusY) ** 2 });
           }
         }
       }
-      cells.sort((a, b) => a.d2 - b.d2);
+      cells.sort((a, b) => a.inStair - b.inStair || a.d2 - b.d2);
 
       for (const cell of cells) {
         const key = `${cell.x},${cell.y},${elevation}`;

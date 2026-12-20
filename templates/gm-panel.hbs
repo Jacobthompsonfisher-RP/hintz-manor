@@ -113,6 +113,15 @@
             <input type="checkbox" data-action="toggleAutoNpcMove" {{#if autoExecuteNpcMove}}checked{{/if}} />
             <span>Auto-run Manor Phase on each Combat Round advance</span>
           </label>
+          <label class="hm-cast-item" style="margin-top: 0.35rem;">
+            <input type="checkbox" data-action="togglePlayerNotebook" {{#if playerNotebookEnabled}}checked{{/if}} />
+            <span>Reveal Detective Notebook to Players</span>
+            {{#if playerNotebookEnabled}}
+              <span class="hm-badge hm-badge-ok" style="margin-left: auto;">Visible</span>
+            {{else}}
+              <span class="hm-badge hm-badge-warn" style="margin-left: auto;">Hidden</span>
+            {{/if}}
+          </label>
           <div class="hm-btn-group" style="margin-top: 0.6rem;">
             {{#if canAdvanceRound}}
               <button type="button" class="hm-btn-primary" data-action="advanceNpcRound">
