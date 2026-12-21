@@ -671,7 +671,10 @@ export const MANOR_SPACES = [
     color: '#826b5c',
     weaponEligible: true,
     hidingEligible: true,
-    shapes: [{ x: 1100, y: 3200, width: 1200, height: 500 }],
+    shapes: [
+      { x: 1100, y: 3200, width: 1200, height: 500 },
+      { x: 900, y: 3400, width: 200, height: 100 }
+    ],
     defaultItems: ['Carving Knife', 'Porcelain Teapot']
   },
   {
@@ -683,7 +686,8 @@ export const MANOR_SPACES = [
     hidingEligible: false,
     shapes: [
       { x: 900, y: 1700, width: 1100, height: 200 },
-      { x: 900, y: 1900, width: 200, height: 2000 },
+      { x: 900, y: 1900, width: 200, height: 1500 },
+      { x: 900, y: 3500, width: 200, height: 400 },
       { x: 1400, y: 1900, width: 500, height: 1300 },
       { x: 1900, y: 1900, width: 100, height: 500 },
       { x: 2000, y: 2200, width: 500, height: 200 },
@@ -722,7 +726,7 @@ export const STAIR_ZONES = [
     floorKeys: ['Hintz2fa', 'HintzRoof'],
     elevation: { bottom: 10, top: 30 },
     color: '#d4af37',
-    shapes: [{ x: 1400, y: 2500, width: 200, height: 300 }]
+    shapes: [{ x: 1400, y: 2500, width: 200, height: 400 }]
   },
   {
     id: 'kitchen-stairs',
@@ -731,7 +735,16 @@ export const STAIR_ZONES = [
     floorKeys: ['HintzBasement', 'Hintz1f', 'Hintz2fa'],
     elevation: { bottom: -10, top: 20 },
     color: '#d4af37',
-    shapes: [{ x: 800, y: 3300, width: 300, height: 200 }]
+    shapes: [{ x: 800, y: 3300, width: 300, height: 100 }]
+  },
+  {
+    id: 'sw-roof-stairs',
+    name: 'Stairs: South-West Stairs (1F ↔ 2F ↔ Roof)',
+    behaviorName: 'Use South-West Stairs (1F ↔ 2F ↔ Roof)',
+    floorKeys: ['Hintz1f', 'Hintz2fa', 'HintzRoof'],
+    elevation: { bottom: 0, top: 30 },
+    color: '#d4af37',
+    shapes: [{ x: 900, y: 3400, width: 200, height: 100 }]
   },
   {
     id: 'library-spiral',
@@ -860,7 +873,7 @@ export const ROOM_GRAPH = {
 
   // 2F
   'Landing': [
-    'Central Hall 1F', 'Kitchen', 'Roof Terrace',
+    'Central Hall 1F', 'Kitchen', 'Roof Terrace', 'Tearoom',
     'Master Bedroom', 'Office', 'Library 2F',
     'Bathroom (2F NW)', 'Bathroom (2F NE)', 'Bathroom (2F SE)',
     'Guest Room 1', 'Guest Room 2', 'Guest Room 3', 'Guest Room 4', 'Guest Room 5', 'Guest Room 6',
@@ -888,7 +901,7 @@ export const ROOM_GRAPH = {
   'Storage Shed': ['Roof Terrace'],
   'Observatory': ['Roof Terrace', 'Library 2F'],
   'Greenhouse': ['Roof Terrace'],
-  'Tearoom': ['Roof Terrace']
+  'Tearoom': ['Roof Terrace', 'Landing']
 };
 
 export const TRANSIT_PASS_GRAPH = {

@@ -792,7 +792,13 @@ export class Importer {
         (Array.isArray(w.levels) && w.levels.includes(levelRoof.id)) ||
         (w.elevation?.bottom === 20 && w.elevation?.top === 30);
 
-      const roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
+      let roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
+      const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
+      const roofScopeFields = {};
+      if ('levels' in wallFields) roofScopeFields.levels = [levelRoof.id];
+      else if ('level' in wallFields) roofScopeFields.level = levelRoof.id;
+      if ('elevation' in wallFields) roofScopeFields.elevation = { bottom: 20, top: 30 };
+
       const hasLegacyTearoomSouth = roofWalls.some(w => w.c?.[1] === 3800 + oy || w.c?.[3] === 3800 + oy);
       if (hasLegacyTearoomSouth) {
         const legacyWallIds = roofWalls
@@ -808,12 +814,6 @@ export class Importer {
           changed = true;
         }
 
-        const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
-        const scopeFields = {};
-        if ('levels' in wallFields) scopeFields.levels = [levelRoof.id];
-        else if ('level' in wallFields) scopeFields.level = levelRoof.id;
-        if ('elevation' in wallFields) scopeFields.elevation = { bottom: 20, top: 30 };
-
         const windowPreset = WALL_PRESETS.window;
         const alignedRoofCoords = [
           [2000, 2400, 2400, 2400],
@@ -824,7 +824,8 @@ export class Importer {
           [1800, 3200, 2300, 3200],
           [2300, 3200, 2300, 3700],
           [2300, 3700, 1100, 3700],
-          [1100, 3700, 1100, 3200]
+          [1100, 3200, 1100, 3400],
+          [1100, 3500, 1100, 3700]
         ];
         const replacementWalls = alignedRoofCoords.map(([x1, y1, x2, y2]) => ({
           c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
@@ -834,9 +835,63 @@ export class Importer {
           sight: windowPreset.sight,
           light: windowPreset.light,
           sound: windowPreset.sound,
-          ...scopeFields
+          ...roofScopeFields
         }));
         await scene.createEmbeddedDocuments('Wall', replacementWalls);
+        changed = true;
+        roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
+      }
+
+      // Split any unbroken Tearoom west wall ([1100, 3200..3700]) to open y=3400..3500 into the SW stairwell,
+      // and backfill invisible stairwell railings around both the Central and South-Western Roof staircases.
+      const unbrokenTearoomWestIds = roofWalls
+        .filter(w => {
+          if (!Array.isArray(w.c)) return false;
+          const [x1, y1, x2, y2] = w.c;
+          return (
+            x1 === 1100 + ox &&
+            x2 === 1100 + ox &&
+            Math.min(y1, y2) === 3200 + oy &&
+            Math.max(y1, y2) === 3700 + oy
+          );
+        })
+        .map(w => w.id);
+
+      if (unbrokenTearoomWestIds.length > 0) {
+        await scene.deleteEmbeddedDocuments('Wall', unbrokenTearoomWestIds);
+        changed = true;
+        roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
+      }
+
+      const requiredRoofSegments = [
+        { seg: [1100, 3200, 1100, 3400], kind: 'window' },
+        { seg: [1100, 3500, 1100, 3700], kind: 'window' },
+        { seg: [1400, 2500, 1400, 2900], kind: 'invisible' },
+        { seg: [1400, 2900, 1600, 2900], kind: 'invisible' },
+        { seg: [1600, 2900, 1600, 2500], kind: 'invisible' },
+        { seg: [900, 3400, 1100, 3400], kind: 'invisible' },
+        { seg: [900, 3500, 1100, 3500], kind: 'invisible' }
+      ];
+      const missingRoofWalls = requiredRoofSegments.filter(
+        ({ seg }) => !roofWalls.some(w => hasSameSegment(w, seg))
+      );
+      if (missingRoofWalls.length > 0) {
+        await scene.createEmbeddedDocuments(
+          'Wall',
+          missingRoofWalls.map(({ seg: [x1, y1, x2, y2], kind }) => {
+            const wp = WALL_PRESETS[kind] || WALL_PRESETS.invisible;
+            return {
+              c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
+              door: wp.door,
+              ds: wp.ds,
+              move: wp.move,
+              sight: wp.sight,
+              light: wp.light,
+              sound: wp.sound,
+              ...roofScopeFields
+            };
+          })
+        );
         changed = true;
       }
     }
