@@ -843,22 +843,24 @@ export class Importer {
       }
 
       // Split any unbroken Tearoom west wall ([1100, 3200..3700]) to open y=3400..3500 into the SW stairwell,
-      // and backfill invisible stairwell railings around both the Central and South-Western Roof staircases.
-      const unbrokenTearoomWestIds = roofWalls
+      // remove any legacy south-side wall on the Central Roof Stairs ([1400..1600, 2900]),
+      // and backfill invisible stairwell railings around both the Central (N, E, W) and South-Western (N, S) Roof staircases.
+      const obsoleteRoofWallIds = roofWalls
         .filter(w => {
           if (!Array.isArray(w.c)) return false;
           const [x1, y1, x2, y2] = w.c;
-          return (
+          const isUnbrokenTearoomWest =
             x1 === 1100 + ox &&
             x2 === 1100 + ox &&
             Math.min(y1, y2) === 3200 + oy &&
-            Math.max(y1, y2) === 3700 + oy
-          );
+            Math.max(y1, y2) === 3700 + oy;
+          const isLegacyCentralStairSouth = hasSameSegment(w, [1400, 2900, 1600, 2900]);
+          return isUnbrokenTearoomWest || isLegacyCentralStairSouth;
         })
         .map(w => w.id);
 
-      if (unbrokenTearoomWestIds.length > 0) {
-        await scene.deleteEmbeddedDocuments('Wall', unbrokenTearoomWestIds);
+      if (obsoleteRoofWallIds.length > 0) {
+        await scene.deleteEmbeddedDocuments('Wall', obsoleteRoofWallIds);
         changed = true;
         roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
       }
@@ -867,7 +869,7 @@ export class Importer {
         { seg: [1100, 3200, 1100, 3400], kind: 'window' },
         { seg: [1100, 3500, 1100, 3700], kind: 'window' },
         { seg: [1400, 2500, 1400, 2900], kind: 'invisible' },
-        { seg: [1400, 2900, 1600, 2900], kind: 'invisible' },
+        { seg: [1400, 2500, 1600, 2500], kind: 'invisible' },
         { seg: [1600, 2900, 1600, 2500], kind: 'invisible' },
         { seg: [900, 3400, 1100, 3400], kind: 'invisible' },
         { seg: [900, 3500, 1100, 3500], kind: 'invisible' }
