@@ -682,28 +682,11 @@ export class Importer {
       changed = true;
     }
 
-    // 4b. Auto-sync all 5 Foundry V14 multi-level Stair Zone Regions (changeLevel behaviors)
+    // 4b. Auto-sync all 6 Foundry V14 multi-level Stair Zone Regions (changeLevel behaviors)
     if (await this.ensureStairRegions(scene)) {
       changed = true;
     }
 
-    // 4c. Backfill Basement-level outdoor north stairwell retaining walls ([1600..1800, 1400..1700]) if missing
-    const levelBasement = Array.from(scene.levels || []).find(
-      l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'HintzBasement' || l.name === 'Basement'
-    );
-    const isBasementWall = (w) =>
-      (levelBasement &&
-        (w.level === levelBasement.id ||
-          w.levels?.has?.(levelBasement.id) ||
-          (Array.isArray(w.levels) && w.levels.includes(levelBasement.id)))) ||
-      (w.elevation?.bottom === -10 && w.elevation?.top === 0);
-
-    const basementWalls = Array.from(scene.walls || []).filter(isBasementWall);
-    const expectedRetainingSegments = [
-      [1600, 1700, 1600, 1400],
-      [1600, 1400, 1800, 1400],
-      [1800, 1400, 1800, 1700]
-    ];
     const hasSameSegment = (w, [ax, ay, bx, by]) => {
       if (!Array.isArray(w.c)) return false;
       const [x1, y1, x2, y2] = w.c;
@@ -712,31 +695,6 @@ export class Importer {
         (x1 === bx + ox && y1 === by + oy && x2 === ax + ox && y2 === ay + oy)
       );
     };
-    const missingRetaining = expectedRetainingSegments.filter(
-      seg => !basementWalls.some(w => hasSameSegment(w, seg))
-    );
-    if (missingRetaining.length > 0) {
-      const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
-      const bScope = {};
-      if ('levels' in wallFields && levelBasement) bScope.levels = [levelBasement.id];
-      else if ('level' in wallFields && levelBasement) bScope.level = levelBasement.id;
-      if ('elevation' in wallFields) bScope.elevation = { bottom: -10, top: 0 };
-      const wp = WALL_PRESETS.wall;
-      await scene.createEmbeddedDocuments(
-        'Wall',
-        missingRetaining.map(([x1, y1, x2, y2]) => ({
-          c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
-          door: wp.door,
-          ds: wp.ds,
-          move: wp.move,
-          sight: wp.sight,
-          light: wp.light,
-          sound: wp.sound,
-          ...bScope
-        }))
-      );
-      changed = true;
-    }
 
     if (!isSolvingPhase) {
       if (await this.setCoatCheckBackDoorLocked(scene, true)) {
@@ -744,145 +702,140 @@ export class Importer {
       }
     }
 
-    // Convert legacy 1F Den north door ([1600..1800, 1600]) to an unrestricted-vision window
-    const level1F = Array.from(scene.levels || []).find(
-      l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'Hintz1f' || l.name === 'Ground Floor (1F)'
-    );
-    const is1FWall = (w) =>
-      (level1F &&
-        (w.level === level1F.id ||
-          w.levels?.has?.(level1F.id) ||
-          (Array.isArray(w.levels) && w.levels.includes(level1F.id)))) ||
-      (w.elevation?.bottom === 0 && w.elevation?.top === 10);
+    // Run one-time wall geometry migrations only when upgrading an older scene (< GEOMETRY_VERSION),
+    // so manual GM wall/window edits in Foundry VTT are never overwritten on subsequent reloads.
+    const sceneGeoVersion = scene.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.GEOMETRY_VERSION);
+    const needsWallMigration = sceneGeoVersion !== HINTZ_MANOR.GEOMETRY_VERSION;
 
-    const denNorthDoorWalls = Array.from(scene.walls || []).filter(w => {
-      if (!is1FWall(w) || w.door !== 1 || !Array.isArray(w.c)) return false;
-      const [x1, y1, x2, y2] = w.c;
-      return (
-        y1 === 1600 + oy &&
-        y2 === 1600 + oy &&
-        Math.min(x1, x2) === 1600 + ox &&
-        Math.max(x1, x2) === 1800 + ox
+    if (needsWallMigration) {
+      // 4c. Backfill Basement-level outdoor north stairwell retaining walls ([1600..1800, 1400..1700]) if missing
+      const levelBasement = Array.from(scene.levels || []).find(
+        l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'HintzBasement' || l.name === 'Basement'
       );
-    });
-    if (denNorthDoorWalls.length > 0) {
-      const wp = WALL_PRESETS.window;
-      await scene.updateEmbeddedDocuments(
-        'Wall',
-        denNorthDoorWalls.map(w => ({
-          _id: w.id,
-          door: wp.door,
-          ds: wp.ds,
-          move: wp.move,
-          sight: wp.sight,
-          light: wp.light,
-          sound: wp.sound
-        }))
-      );
-      changed = true;
-    }
+      const isBasementWall = (w) =>
+        (levelBasement &&
+          (w.level === levelBasement.id ||
+            w.levels?.has?.(levelBasement.id) ||
+            (Array.isArray(w.levels) && w.levels.includes(levelBasement.id)))) ||
+        (w.elevation?.bottom === -10 && w.elevation?.top === 0);
 
-    const levelRoof = Array.from(scene.levels || []).find(
-      l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'HintzRoof' || l.name === 'Roof'
-    );
-    if (levelRoof) {
-      const isRoofWall = (w) =>
-        w.level === levelRoof.id ||
-        w.levels?.has?.(levelRoof.id) ||
-        (Array.isArray(w.levels) && w.levels.includes(levelRoof.id)) ||
-        (w.elevation?.bottom === 20 && w.elevation?.top === 30);
-
-      let roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
-      const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
-      const roofScopeFields = {};
-      if ('levels' in wallFields) roofScopeFields.levels = [levelRoof.id];
-      else if ('level' in wallFields) roofScopeFields.level = levelRoof.id;
-      if ('elevation' in wallFields) roofScopeFields.elevation = { bottom: 20, top: 30 };
-
-      const hasLegacyTearoomSouth = roofWalls.some(w => w.c?.[1] === 3800 + oy || w.c?.[3] === 3800 + oy);
-      if (hasLegacyTearoomSouth) {
-        const legacyWallIds = roofWalls
-          .filter(
-            w =>
-              (w.door === 0 && w.move === 20 && w.sight === 0 && w.sound === 20) ||
-              (w.door === 1 && w.c?.[1] >= 2500 + oy && w.c?.[0] >= 1600 + ox)
-          )
-          .map(w => w.id);
-
-        if (legacyWallIds.length > 0) {
-          await scene.deleteEmbeddedDocuments('Wall', legacyWallIds);
-          changed = true;
-        }
-
-        const windowPreset = WALL_PRESETS.window;
-        const alignedRoofCoords = [
-          [2000, 2400, 2400, 2400],
-          [2400, 2400, 2400, 3000],
-          [2400, 3000, 2000, 3000],
-          [1900, 2400, 1900, 3000],
-          [1100, 3200, 1600, 3200],
-          [1800, 3200, 2300, 3200],
-          [2300, 3200, 2300, 3700],
-          [2300, 3700, 1100, 3700],
-          [1100, 3200, 1100, 3400],
-          [1100, 3500, 1100, 3700]
-        ];
-        const replacementWalls = alignedRoofCoords.map(([x1, y1, x2, y2]) => ({
-          c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
-          door: windowPreset.door,
-          ds: windowPreset.ds,
-          move: windowPreset.move,
-          sight: windowPreset.sight,
-          light: windowPreset.light,
-          sound: windowPreset.sound,
-          ...roofScopeFields
-        }));
-        await scene.createEmbeddedDocuments('Wall', replacementWalls);
-        changed = true;
-        roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
-      }
-
-      // Split any unbroken Tearoom west wall ([1100, 3200..3700]) to open y=3400..3500 into the SW stairwell,
-      // remove any legacy south-side wall on the Central Roof Stairs ([1400..1600, 2900]),
-      // and backfill invisible stairwell railings around both the Central (N, E, W) and South-Western (N, S) Roof staircases.
-      const obsoleteRoofWallIds = roofWalls
-        .filter(w => {
-          if (!Array.isArray(w.c)) return false;
-          const [x1, y1, x2, y2] = w.c;
-          const isUnbrokenTearoomWest =
-            x1 === 1100 + ox &&
-            x2 === 1100 + ox &&
-            Math.min(y1, y2) === 3200 + oy &&
-            Math.max(y1, y2) === 3700 + oy;
-          const isLegacyCentralStairSouth = hasSameSegment(w, [1400, 2900, 1600, 2900]);
-          return isUnbrokenTearoomWest || isLegacyCentralStairSouth;
-        })
-        .map(w => w.id);
-
-      if (obsoleteRoofWallIds.length > 0) {
-        await scene.deleteEmbeddedDocuments('Wall', obsoleteRoofWallIds);
-        changed = true;
-        roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
-      }
-
-      const requiredRoofSegments = [
-        { seg: [1100, 3200, 1100, 3400], kind: 'window' },
-        { seg: [1100, 3500, 1100, 3700], kind: 'window' },
-        { seg: [1400, 2500, 1400, 2900], kind: 'invisible' },
-        { seg: [1400, 2500, 1600, 2500], kind: 'invisible' },
-        { seg: [1600, 2900, 1600, 2500], kind: 'invisible' },
-        { seg: [900, 3400, 1100, 3400], kind: 'invisible' },
-        { seg: [900, 3500, 1100, 3500], kind: 'invisible' }
+      const basementWalls = Array.from(scene.walls || []).filter(isBasementWall);
+      const expectedRetainingSegments = [
+        [1600, 1700, 1600, 1400],
+        [1600, 1400, 1800, 1400],
+        [1800, 1400, 1800, 1700]
       ];
-      const missingRoofWalls = requiredRoofSegments.filter(
-        ({ seg }) => !roofWalls.some(w => hasSameSegment(w, seg))
+      const missingRetaining = expectedRetainingSegments.filter(
+        seg => !basementWalls.some(w => hasSameSegment(w, seg))
       );
-      if (missingRoofWalls.length > 0) {
+      if (missingRetaining.length > 0) {
+        const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
+        const bScope = {};
+        if ('levels' in wallFields && levelBasement) bScope.levels = [levelBasement.id];
+        else if ('level' in wallFields && levelBasement) bScope.level = levelBasement.id;
+        if ('elevation' in wallFields) bScope.elevation = { bottom: -10, top: 0 };
+        const wp = WALL_PRESETS.wall;
         await scene.createEmbeddedDocuments(
           'Wall',
-          missingRoofWalls.map(({ seg: [x1, y1, x2, y2], kind }) => {
-            const wp = WALL_PRESETS[kind] || WALL_PRESETS.invisible;
-            return {
+          missingRetaining.map(([x1, y1, x2, y2]) => ({
+            c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
+            door: wp.door,
+            ds: wp.ds,
+            move: wp.move,
+            sight: wp.sight,
+            light: wp.light,
+            sound: wp.sound,
+            ...bScope
+          }))
+        );
+        changed = true;
+      }
+
+      // Convert legacy 1F Den north door ([1600..1800, 1600]) to an unrestricted-vision window
+      const level1F = Array.from(scene.levels || []).find(
+        l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'Hintz1f' || l.name === 'Ground Floor (1F)'
+      );
+      const is1FWall = (w) =>
+        (level1F &&
+          (w.level === level1F.id ||
+            w.levels?.has?.(level1F.id) ||
+            (Array.isArray(w.levels) && w.levels.includes(level1F.id)))) ||
+        (w.elevation?.bottom === 0 && w.elevation?.top === 10);
+
+      const denNorthDoorWalls = Array.from(scene.walls || []).filter(w => {
+        if (!is1FWall(w) || w.door !== 1 || !Array.isArray(w.c)) return false;
+        const [x1, y1, x2, y2] = w.c;
+        return (
+          y1 === 1600 + oy &&
+          y2 === 1600 + oy &&
+          Math.min(x1, x2) === 1600 + ox &&
+          Math.max(x1, x2) === 1800 + ox
+        );
+      });
+      if (denNorthDoorWalls.length > 0) {
+        const wp = WALL_PRESETS.window;
+        await scene.updateEmbeddedDocuments(
+          'Wall',
+          denNorthDoorWalls.map(w => ({
+            _id: w.id,
+            door: wp.door,
+            ds: wp.ds,
+            move: wp.move,
+            sight: wp.sight,
+            light: wp.light,
+            sound: wp.sound
+          }))
+        );
+        changed = true;
+      }
+
+      // Migrate 2F Art Room / Gallery partition: replace full-height [1300, 3500..4000] wall & phantom north door [1100..1200, 3500]
+      // with solid north wall [800..1300, 3500], north jog [1300, 3500..3600], open archway y=3600..3800, and partial wall [1300, 3800..4000]
+      const level2F = Array.from(scene.levels || []).find(
+        l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'Hintz2fa' || l.name === 'Upper Floor (2F)'
+      );
+      if (level2F) {
+        const is2FWall = (w) =>
+          w.level === level2F.id ||
+          w.levels?.has?.(level2F.id) ||
+          (Array.isArray(w.levels) && w.levels.includes(level2F.id)) ||
+          (w.elevation?.bottom === 10 && w.elevation?.top === 20);
+
+        let upperWalls = Array.from(scene.walls || []).filter(is2FWall);
+        const obsolete2FSegments = [
+          [800, 3500, 1100, 3500],
+          [1100, 3500, 1200, 3500],
+          [1200, 3500, 1300, 3500],
+          [1300, 3500, 1300, 4000]
+        ];
+        const obsolete2FIds = upperWalls
+          .filter(w => obsolete2FSegments.some(seg => hasSameSegment(w, seg)))
+          .map(w => w.id);
+
+        if (obsolete2FIds.length > 0) {
+          await scene.deleteEmbeddedDocuments('Wall', obsolete2FIds);
+          changed = true;
+          upperWalls = Array.from(scene.walls || []).filter(is2FWall);
+        }
+
+        const required2FSegments = [
+          [800, 3500, 1300, 3500],
+          [1300, 3500, 1300, 3600],
+          [1300, 3800, 1300, 4000]
+        ];
+        const missing2FSegments = required2FSegments.filter(
+          seg => !upperWalls.some(w => hasSameSegment(w, seg))
+        );
+        if (missing2FSegments.length > 0) {
+          const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
+          const scope2F = {};
+          if ('levels' in wallFields) scope2F.levels = [level2F.id];
+          else if ('level' in wallFields) scope2F.level = level2F.id;
+          if ('elevation' in wallFields) scope2F.elevation = { bottom: 10, top: 20 };
+          const wp = WALL_PRESETS.wall;
+          await scene.createEmbeddedDocuments(
+            'Wall',
+            missing2FSegments.map(([x1, y1, x2, y2]) => ({
               c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
               door: wp.door,
               ds: wp.ds,
@@ -890,11 +843,135 @@ export class Importer {
               sight: wp.sight,
               light: wp.light,
               sound: wp.sound,
-              ...roofScopeFields
-            };
+              ...scope2F
+            }))
+          );
+          changed = true;
+        }
+      }
+
+      const levelRoof = Array.from(scene.levels || []).find(
+        l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === 'HintzRoof' || l.name === 'Roof'
+      );
+      if (levelRoof) {
+        const isRoofWall = (w) =>
+          w.level === levelRoof.id ||
+          w.levels?.has?.(levelRoof.id) ||
+          (Array.isArray(w.levels) && w.levels.includes(levelRoof.id)) ||
+          (w.elevation?.bottom === 20 && w.elevation?.top === 30);
+
+        let roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
+        const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
+        const roofScopeFields = {};
+        if ('levels' in wallFields) roofScopeFields.levels = [levelRoof.id];
+        else if ('level' in wallFields) roofScopeFields.level = levelRoof.id;
+        if ('elevation' in wallFields) roofScopeFields.elevation = { bottom: 20, top: 30 };
+
+        const hasLegacyTearoomSouth = roofWalls.some(w => w.c?.[1] === 3800 + oy || w.c?.[3] === 3800 + oy);
+        if (hasLegacyTearoomSouth) {
+          const legacyWallIds = roofWalls
+            .filter(
+              w =>
+                (w.door === 0 && w.move === 20 && w.sight === 0 && w.sound === 20) ||
+                (w.door === 1 && w.c?.[1] >= 2500 + oy && w.c?.[0] >= 1600 + ox)
+            )
+            .map(w => w.id);
+
+          if (legacyWallIds.length > 0) {
+            await scene.deleteEmbeddedDocuments('Wall', legacyWallIds);
+            changed = true;
+          }
+
+          const windowPreset = WALL_PRESETS.window;
+          const alignedRoofCoords = [
+            [2000, 2400, 2400, 2400],
+            [2400, 2400, 2400, 3000],
+            [2400, 3000, 2000, 3000],
+            [1900, 2400, 1900, 3000],
+            [1100, 3200, 1600, 3200],
+            [1800, 3200, 2300, 3200],
+            [2300, 3200, 2300, 3700],
+            [2300, 3700, 1100, 3700],
+            [1100, 3200, 1100, 3400],
+            [1100, 3500, 1100, 3700]
+          ];
+          const replacementWalls = alignedRoofCoords.map(([x1, y1, x2, y2]) => ({
+            c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
+            door: windowPreset.door,
+            ds: windowPreset.ds,
+            move: windowPreset.move,
+            sight: windowPreset.sight,
+            light: windowPreset.light,
+            sound: windowPreset.sound,
+            ...roofScopeFields
+          }));
+          await scene.createEmbeddedDocuments('Wall', replacementWalls);
+          changed = true;
+          roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
+        }
+
+        // Split any unbroken Tearoom west wall ([1100, 3200..3700]) to open y=3400..3500 into the SW stairwell,
+        // remove any legacy south-side wall on the Central Roof Stairs ([1400..1600, 2900]),
+        // and backfill invisible stairwell railings around both the Central (N, E, W) and South-Western (N, S) Roof staircases.
+        const obsoleteRoofWallIds = roofWalls
+          .filter(w => {
+            if (!Array.isArray(w.c)) return false;
+            const [x1, y1, x2, y2] = w.c;
+            const isUnbrokenTearoomWest =
+              x1 === 1100 + ox &&
+              x2 === 1100 + ox &&
+              Math.min(y1, y2) === 3200 + oy &&
+              Math.max(y1, y2) === 3700 + oy;
+            const isLegacyCentralStairSouth = hasSameSegment(w, [1400, 2900, 1600, 2900]);
+            return isUnbrokenTearoomWest || isLegacyCentralStairSouth;
           })
+          .map(w => w.id);
+
+        if (obsoleteRoofWallIds.length > 0) {
+          await scene.deleteEmbeddedDocuments('Wall', obsoleteRoofWallIds);
+          changed = true;
+          roofWalls = Array.from(scene.walls || []).filter(isRoofWall);
+        }
+
+        const requiredRoofSegments = [
+          { seg: [1100, 3200, 1100, 3400], kind: 'window' },
+          { seg: [1100, 3500, 1100, 3700], kind: 'window' },
+          { seg: [1400, 2500, 1400, 2900], kind: 'invisible' },
+          { seg: [1400, 2500, 1600, 2500], kind: 'invisible' },
+          { seg: [1600, 2900, 1600, 2500], kind: 'invisible' },
+          { seg: [900, 3400, 1100, 3400], kind: 'invisible' },
+          { seg: [900, 3500, 1100, 3500], kind: 'invisible' }
+        ];
+        const missingRoofWalls = requiredRoofSegments.filter(
+          ({ seg }) => !roofWalls.some(w => hasSameSegment(w, seg))
         );
-        changed = true;
+        if (missingRoofWalls.length > 0) {
+          await scene.createEmbeddedDocuments(
+            'Wall',
+            missingRoofWalls.map(({ seg: [x1, y1, x2, y2], kind }) => {
+              const wp = WALL_PRESETS[kind] || WALL_PRESETS.invisible;
+              return {
+                c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
+                door: wp.door,
+                ds: wp.ds,
+                move: wp.move,
+                sight: wp.sight,
+                light: wp.light,
+                sound: wp.sound,
+                ...roofScopeFields
+              };
+            })
+          );
+          changed = true;
+        }
+      }
+
+      if (typeof scene.setFlag === 'function') {
+        await scene.setFlag(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.GEOMETRY_VERSION, HINTZ_MANOR.GEOMETRY_VERSION);
+      } else if (typeof scene.update === 'function') {
+        await scene.update({
+          [`flags.${HINTZ_MANOR.ID}.${HINTZ_MANOR.FLAGS.GEOMETRY_VERSION}`]: HINTZ_MANOR.GEOMETRY_VERSION
+        });
       }
     }
 
@@ -1163,7 +1240,8 @@ export class Importer {
       fogExploration: true,
       flags: {
         [HINTZ_MANOR.ID]: {
-          isManorScene: true
+          isManorScene: true,
+          [HINTZ_MANOR.FLAGS.GEOMETRY_VERSION]: HINTZ_MANOR.GEOMETRY_VERSION
         }
       }
     };
@@ -1260,16 +1338,23 @@ export class Importer {
 
       for (const seg of floorGeo.segments || []) {
         const preset = WALL_PRESETS[seg.kind] || WALL_PRESETS.wall;
-        allWalls.push({
+        const wallPayload = {
           c: [seg.c[0] + ox, seg.c[1] + oy, seg.c[2] + ox, seg.c[3] + oy],
-          door: preset.door,
-          ds: seg.kind === 'door' ? (seg.ds ?? preset.ds) : preset.ds,
-          move: preset.move,
-          sight: preset.sight,
-          light: preset.light,
-          sound: preset.sound,
+          door: seg.door ?? preset.door,
+          ds: seg.ds ?? preset.ds,
+          move: seg.move ?? preset.move,
+          sight: seg.sight ?? preset.sight,
+          light: seg.light ?? preset.light,
+          sound: seg.sound ?? preset.sound,
           ...scopeFields
-        });
+        };
+        if (seg.dir && 'dir' in wallFields) {
+          wallPayload.dir = seg.dir;
+        }
+        if (seg.threshold && 'threshold' in wallFields) {
+          wallPayload.threshold = seg.threshold;
+        }
+        allWalls.push(wallPayload);
       }
     }
 
@@ -1325,6 +1410,198 @@ export class Importer {
       `${HINTZ_MANOR.TITLE}: Imported 4-level Manor Scene (${allWalls.length} walls/windows/doors, padding offset +${ox},+${oy}).`
     );
     return scene;
+  }
+
+  /**
+   * Serializes all WallDocuments across all 4 levels of a Hintz Manor Scene back into the exact
+   * unpadded manor-geometry.json schema, preserving custom Foundry wall/window/door overrides.
+   * @param {Scene|null} [scene=null]
+   * @returns {{sceneName: string, data: Object, json: string, totalSegments: number, countsByFloor: Object}|null}
+   */
+  static exportSceneGeometry(scene = null) {
+    const targetScene =
+      scene ||
+      (canvas?.scene &&
+      (canvas.scene.getFlag?.(HINTZ_MANOR.ID, 'isManorScene') === true || canvas.scene.name === HINTZ_MANOR.TITLE)
+        ? canvas.scene
+        : null) ||
+      game.scenes?.find?.(s => s.getFlag?.(HINTZ_MANOR.ID, 'isManorScene') === true || s.name === HINTZ_MANOR.TITLE) ||
+      canvas?.scene ||
+      null;
+    if (!targetScene) return null;
+
+    const ppg = targetScene.grid?.size || 100;
+    const mapCols = Math.round((targetScene.width || 6000) / ppg);
+    const mapRows = Math.round((targetScene.height || 4800) / ppg);
+    const { ox, oy } = this.getSceneOriginOffset(targetScene);
+
+    const levelDocs = Array.from(targetScene.levels || []);
+    const levelIdToFloorKey = new Map();
+    for (const floor of MANOR_FLOORS) {
+      const match = levelDocs.find(
+        l =>
+          l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === floor.key ||
+          l.name === floor.name ||
+          (l.elevation && l.elevation.bottom === floor.bottom && l.elevation.top === floor.top)
+      );
+      if (match?.id) levelIdToFloorKey.set(match.id, floor.key);
+    }
+
+    const roundCoord = (v) => {
+      const r = Math.round(v * 100) / 100;
+      return Object.is(r, -0) ? 0 : r;
+    };
+
+    const classifyWallKind = (w) => {
+      const door = Number(w.door ?? 0);
+      const move = Number(w.move ?? 20);
+      const sight = Number(w.sight ?? 20);
+      const light = Number(w.light ?? 20);
+      const sound = Number(w.sound ?? 20);
+      if (door > 0) return 'door';
+      if (move === 0 && sight === 10) return 'terrain';
+      if (move === 0 && sight === 20) return 'canopy';
+      if (move > 0 && sight === 0 && light === 0 && sound === 0) return 'invisible';
+      if (move > 0 && (sight === 0 || sight === 30)) return 'window';
+      return 'wall';
+    };
+
+    const output = {};
+    const countsByFloor = {};
+    for (const floor of MANOR_FLOORS) {
+      output[floor.key] = {
+        resolution: {
+          pixels_per_grid: ppg,
+          map_size: { x: mapCols, y: mapRows }
+        },
+        segments: []
+      };
+      countsByFloor[floor.key] = 0;
+    }
+
+    const lockedState = CONST?.WALL_DOOR_STATES?.LOCKED ?? 2;
+    let totalSegments = 0;
+
+    for (const rawWall of Array.from(targetScene.walls || [])) {
+      const w = rawWall?.document || rawWall;
+      if (!w || !Array.isArray(w.c) || w.c.length < 4) continue;
+
+      const matchedFloorKeys = [];
+      const wallLevelIds = w.levels instanceof Set
+        ? Array.from(w.levels)
+        : Array.isArray(w.levels)
+          ? w.levels
+          : w.level
+            ? [w.level]
+            : [];
+
+      for (const lid of wallLevelIds) {
+        const fk = levelIdToFloorKey.get(lid);
+        if (fk && !matchedFloorKeys.includes(fk)) matchedFloorKeys.push(fk);
+      }
+
+      if (matchedFloorKeys.length === 0 && w.elevation && Number.isFinite(w.elevation.bottom)) {
+        const elevFloor = MANOR_FLOORS.find(
+          f => w.elevation.bottom >= f.bottom && w.elevation.bottom < f.top
+        );
+        if (elevFloor) matchedFloorKeys.push(elevFloor.key);
+      }
+      if (matchedFloorKeys.length === 0) {
+        matchedFloorKeys.push('Hintz1f');
+      }
+
+      const kind = classifyWallKind(w);
+      const preset = WALL_PRESETS[kind] || WALL_PRESETS.wall;
+      const seg = {
+        c: [
+          roundCoord(w.c[0] - ox),
+          roundCoord(w.c[1] - oy),
+          roundCoord(w.c[2] - ox),
+          roundCoord(w.c[3] - oy)
+        ],
+        kind
+      };
+
+      const door = Number(w.door ?? preset.door);
+      const rawDs = Number(w.ds ?? preset.ds);
+      const normalizedDs = door > 0 ? (rawDs === lockedState ? lockedState : 0) : 0;
+      const dir = Number(w.dir ?? 0);
+      const move = Number(w.move ?? preset.move);
+      const sight = Number(w.sight ?? preset.sight);
+      const light = Number(w.light ?? preset.light);
+      const sound = Number(w.sound ?? preset.sound);
+
+      if (door !== preset.door) seg.door = door;
+      if (kind === 'door' || normalizedDs !== preset.ds) {
+        seg.ds = normalizedDs;
+      }
+      if (dir !== 0) seg.dir = dir;
+      if (move !== preset.move) seg.move = move;
+      if (sight !== preset.sight) seg.sight = sight;
+      if (light !== preset.light) seg.light = light;
+      if (sound !== preset.sound) seg.sound = sound;
+
+      const thr = w.threshold;
+      if (thr && (thr.light != null || thr.sight != null || thr.sound != null)) {
+        seg.threshold = {
+          ...(thr.light != null ? { light: thr.light } : {}),
+          ...(thr.sight != null ? { sight: thr.sight } : {}),
+          ...(thr.sound != null ? { sound: thr.sound } : {}),
+          ...(thr.attenuation ? { attenuation: true } : {})
+        };
+      }
+
+      for (const fk of matchedFloorKeys) {
+        output[fk].segments.push(structuredClone(seg));
+        countsByFloor[fk] += 1;
+        totalSegments += 1;
+      }
+    }
+
+    return {
+      sceneName: targetScene.name,
+      data: output,
+      json: `${JSON.stringify(output, null, 2)}\n`,
+      totalSegments,
+      countsByFloor
+    };
+  }
+
+  /**
+   * Exports all 4 levels of walls/windows/doors from the Hintz Manor Scene and downloads manor-geometry.json.
+   * @param {Scene|null} [scene=null]
+   * @returns {Promise<Object|null>}
+   */
+  static async downloadSceneGeometry(scene = null) {
+    if (!game.user?.isGM) return null;
+
+    const exported = this.exportSceneGeometry(scene);
+    if (!exported) {
+      ui.notifications?.warn?.(`${HINTZ_MANOR.TITLE}: Open or import the Hintz Manor scene before exporting wall geometry.`);
+      return null;
+    }
+
+    const saveFn =
+      foundry?.utils?.saveDataToFile ||
+      (typeof saveDataToFile === 'function' ? saveDataToFile : null);
+
+    if (saveFn) {
+      saveFn(exported.json, 'application/json', 'manor-geometry.json');
+    } else if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      const blob = new Blob([exported.json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'manor-geometry.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    const summary = MANOR_FLOORS.map(f => `${f.idSlug}: ${exported.countsByFloor[f.key] || 0}`).join(', ');
+    ui.notifications?.info?.(
+      `${HINTZ_MANOR.TITLE}: Exported manor-geometry.json (${exported.totalSegments} segments — ${summary}).`
+    );
+    return exported;
   }
 
   /**

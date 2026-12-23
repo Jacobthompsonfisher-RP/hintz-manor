@@ -48,6 +48,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
       importActors: GMMysteryPanel._onImportActors,
       spawnTokens: GMMysteryPanel._onSpawnTokens,
       preExploreFog: GMMysteryPanel._onPreExploreFog,
+      exportGeometry: GMMysteryPanel._onExportGeometry,
       advanceNpcRound: GMMysteryPanel._onAdvanceNpcRound,
       advanceManualRound: GMMysteryPanel._onAdvanceManualRound,
       confirmPendingMurder: GMMysteryPanel._onConfirmPendingMurder,
@@ -412,6 +413,11 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
     await Importer.preExploreSceneFog(targetScene, { pulseLights: true });
     ui.notifications.info(`${HINTZ_MANOR.TITLE}: Pre-explored shared fog across "${targetScene.name}".`);
     this.render();
+  }
+
+  static async _onExportGeometry(event) {
+    event.preventDefault();
+    await Importer.downloadSceneGeometry();
   }
 
   static async _onAdvanceNpcRound(event) {

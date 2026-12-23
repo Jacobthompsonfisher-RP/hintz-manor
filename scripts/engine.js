@@ -796,6 +796,44 @@ export class Engine {
   }
 
   /**
+   * Returns true if wall wDoc applies to targetElev (via finite elevation bounds or V14 Level assignment).
+   * @param {Object} wDoc
+   * @param {number} targetElev
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {boolean}
+   */
+  static isWallOnElevation(wDoc, targetElev, scene = canvas?.scene) {
+    if (!wDoc) return false;
+    const elev = wDoc.elevation;
+    if (elev && Number.isFinite(elev.bottom) && Number.isFinite(elev.top)) {
+      return targetElev >= elev.bottom && targetElev < elev.top;
+    }
+
+    const wallLevels = wDoc.levels instanceof Set
+      ? Array.from(wDoc.levels)
+      : Array.isArray(wDoc.levels)
+        ? wDoc.levels
+        : wDoc.level
+          ? [wDoc.level]
+          : [];
+    if (wallLevels.length > 0 && scene?.levels) {
+      const levelDocs = Array.from(scene.levels);
+      return wallLevels.some(lid => {
+        const lvl = levelDocs.find(l => l.id === lid);
+        if (!lvl) return false;
+        if (lvl.elevation && Number.isFinite(lvl.elevation.bottom) && Number.isFinite(lvl.elevation.top)) {
+          return targetElev >= lvl.elevation.bottom && targetElev < lvl.elevation.top;
+        }
+        const fk = lvl.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY);
+        const fSpec = MANOR_FLOORS.find(f => f.key === fk || f.name === lvl.name);
+        return fSpec ? targetElev >= fSpec.bottom && targetElev < fSpec.top : false;
+      });
+    }
+
+    return true;
+  }
+
+  /**
    * Checks whether a wall segment on the scene blocks sight along p1 -> p2 at a given elevation.
    */
   static #isBlockedByWallsAtElevation(p1, p2, targetElev, scene = canvas?.scene) {
@@ -808,16 +846,32 @@ export class Engine {
       : (canvas?.walls?.placeables || []).map(w => w?.document || w);
     if (wallDocs.length === 0) return false;
 
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const gridDist = activeScene?.grid?.distance || 5;
+
     for (const wDoc of wallDocs) {
       if (!wDoc || wDoc.sight === 0) continue; // windows & invisible parapets allow unconstrained sight
       if (wDoc.door && wDoc.ds === (CONST?.WALL_DOOR_STATES?.OPEN ?? 1)) continue;
-
-      if (wDoc.elevation && typeof wDoc.elevation.bottom === 'number' && typeof wDoc.elevation.top === 'number') {
-        if (targetElev < wDoc.elevation.bottom || targetElev >= wDoc.elevation.top) continue;
-      }
+      if (!this.isWallOnElevation(wDoc, targetElev, activeScene)) continue;
 
       const [x1, y1, x2, y2] = wDoc.c || [];
       if (x1 === undefined) continue;
+
+      // Support Foundry V14 PROXIMITY windows (sight === 30) when observer p1 is within threshold.sight
+      if (wDoc.sight === 30) {
+        const proxUnits = Number(wDoc.threshold?.sight) || 0;
+        if (proxUnits > 0) {
+          const proxPx = proxUnits * (gridSize / gridDist);
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const len2 = dx * dx + dy * dy;
+          const t = len2 > 0 ? Math.max(0, Math.min(1, ((p1.x - x1) * dx + (p1.y - y1) * dy) / len2)) : 0;
+          const nearX = x1 + t * dx;
+          const nearY = y1 + t * dy;
+          if (Math.hypot(p1.x - nearX, p1.y - nearY) <= proxPx) continue;
+        }
+      }
+
       if (intersects(p1, p2, { x: x1, y: y1 }, { x: x2, y: y2 })) {
         return true;
       }
@@ -2559,10 +2613,8 @@ export class Engine {
     let blockedE = false;
 
     for (const w of walls) {
-      if (!w || w.move === 0 || w.door === 1) continue;
-      if (w.elevation && typeof w.elevation.bottom === 'number' && typeof w.elevation.top === 'number') {
-        if (targetElev < w.elevation.bottom || targetElev >= w.elevation.top) continue;
-      }
+      if (!w || w.move === 0 || w.door > 0) continue;
+      if (!this.isWallOnElevation(w, targetElev, scene)) continue;
       const [x1, y1, x2, y2] = w.c || [];
       if (x1 === x2) {
         const lo = Math.min(y1, y2);
@@ -2712,13 +2764,7 @@ export class Engine {
 
     const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
     const walls = activeScene?.walls ? Array.from(activeScene.walls) : [];
-    const onFloor = (w) => {
-      if (!w) return false;
-      if (w.elevation && typeof w.elevation.bottom === 'number' && typeof w.elevation.top === 'number') {
-        return targetElev >= w.elevation.bottom && targetElev < w.elevation.top;
-      }
-      return true;
-    };
+    const onFloor = (w) => this.isWallOnElevation(w, targetElev, activeScene);
 
     const distToShapes = (pt, shapes) => {
       let min = Infinity;
@@ -2844,11 +2890,8 @@ export class Engine {
     const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
     const walls = activeScene?.walls ? Array.from(activeScene.walls) : [];
     const wallBlockers = walls.filter(w => {
-      if (!w || w.move === 0 || w.door === 1 || !Array.isArray(w.c)) return false;
-      if (w.elevation && typeof w.elevation.bottom === 'number' && typeof w.elevation.top === 'number') {
-        return targetElev >= w.elevation.bottom && targetElev < w.elevation.top;
-      }
-      return true;
+      if (!w || w.move === 0 || w.door > 0 || !Array.isArray(w.c)) return false;
+      return this.isWallOnElevation(w, targetElev, activeScene);
     });
     const blockers = [...wallBlockers, ...this.#getStairBlockerSegments(targetElev, activeScene)];
     if (blockers.length === 0) return null;

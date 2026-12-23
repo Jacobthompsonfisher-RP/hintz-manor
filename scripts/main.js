@@ -163,7 +163,8 @@ Hooks.once('init', () => {
 
   game.hintzManor = {
     openGM: () => AppManager.openGM(),
-    openNotebook: () => AppManager.openNotebook()
+    openNotebook: () => AppManager.openNotebook(),
+    exportGeometry: () => Importer.downloadSceneGeometry()
   };
 });
 

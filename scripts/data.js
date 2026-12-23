@@ -4,6 +4,7 @@
 export const HINTZ_MANOR = {
   ID: 'hintz-manor',
   TITLE: 'Hintz Manor',
+  GEOMETRY_VERSION: '2.2.5',
   GM_CASE_JOURNAL_NAME: 'Hintz Manor — GM Case File',
   SETTINGS: {
     PUBLIC_STATE: 'publicState',
@@ -17,6 +18,7 @@ export const HINTZ_MANOR = {
     NPC_ID: 'npcId',
     FLOOR_KEY: 'floorKey',
     STAIR_ID: 'stairId',
+    GEOMETRY_VERSION: 'geometryVersion',
     NOTEBOOK: 'detectiveNotebook',
     CASE_DATA: 'caseData',
     ACCUSATION: 'accusation'
@@ -877,7 +879,7 @@ export const ROOM_GRAPH = {
     'Master Bedroom', 'Office', 'Library 2F',
     'Bathroom (2F NW)', 'Bathroom (2F NE)', 'Bathroom (2F SE)',
     'Guest Room 1', 'Guest Room 2', 'Guest Room 3', 'Guest Room 4', 'Guest Room 5', 'Guest Room 6',
-    'Art Room', 'Gallery'
+    'Gallery'
   ],
   'Master Bedroom': ['Landing', 'Master Closet', 'Master Bath'],
   'Master Closet': ['Master Bedroom'],
@@ -893,8 +895,8 @@ export const ROOM_GRAPH = {
   'Guest Room 4': ['Landing'],
   'Guest Room 5': ['Landing'],
   'Guest Room 6': ['Landing'],
-  'Art Room': ['Landing'],
-  'Gallery': ['Landing'],
+  'Art Room': ['Gallery'],
+  'Gallery': ['Landing', 'Art Room'],
 
   // Roof
   'Roof Terrace': ['Landing', 'Storage Shed', 'Observatory', 'Greenhouse', 'Tearoom'],
@@ -943,13 +945,12 @@ export const TRANSIT_PASS_GRAPH = {
     'Bathroom (2F NE)': ['Office', 'Library 2F', 'Guest Room 4', 'Guest Room 5'],
     'Bathroom (2F SE)': ['Guest Room 5', 'Guest Room 6', 'Gallery'],
     'Guest Room 1': ['Master Bedroom', 'Office', 'Bathroom (2F NW)', 'Guest Room 2', 'Guest Room 3'],
-    'Guest Room 2': ['Bathroom (2F NW)', 'Guest Room 1', 'Guest Room 3', 'Art Room'],
-    'Guest Room 3': ['Guest Room 1', 'Guest Room 2', 'Art Room', 'Gallery'],
+    'Guest Room 2': ['Bathroom (2F NW)', 'Guest Room 1', 'Guest Room 3'],
+    'Guest Room 3': ['Guest Room 1', 'Guest Room 2', 'Gallery'],
     'Guest Room 4': ['Office', 'Library 2F', 'Bathroom (2F NE)', 'Guest Room 5', 'Guest Room 6'],
     'Guest Room 5': ['Bathroom (2F NE)', 'Guest Room 4', 'Guest Room 6', 'Bathroom (2F SE)'],
     'Guest Room 6': ['Guest Room 4', 'Guest Room 5', 'Bathroom (2F SE)', 'Gallery'],
-    'Art Room': ['Guest Room 2', 'Guest Room 3', 'Gallery'],
-    'Gallery': ['Guest Room 3', 'Guest Room 6', 'Bathroom (2F SE)', 'Art Room']
+    'Gallery': ['Guest Room 3', 'Guest Room 6', 'Bathroom (2F SE)']
   },
   'Roof Terrace': {
     'Storage Shed': ['Observatory', 'Greenhouse', 'Tearoom'],
