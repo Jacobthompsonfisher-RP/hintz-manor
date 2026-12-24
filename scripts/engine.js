@@ -848,6 +848,8 @@ export class Engine {
 
     const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
     const gridDist = activeScene?.grid?.distance || 5;
+    const limitedSense = CONST?.WALL_SENSE_TYPES?.LIMITED ?? 10;
+    let limitedHits = 0;
 
     for (const wDoc of wallDocs) {
       if (!wDoc || wDoc.sight === 0) continue; // windows & invisible parapets allow unconstrained sight
@@ -873,7 +875,12 @@ export class Engine {
       }
 
       if (intersects(p1, p2, { x: x1, y: y1 }, { x: x2, y: y2 })) {
-        return true;
+        if (wDoc.sight === limitedSense) {
+          limitedHits += 1;
+          if (limitedHits >= 2) return true;
+        } else {
+          return true;
+        }
       }
     }
     return false;

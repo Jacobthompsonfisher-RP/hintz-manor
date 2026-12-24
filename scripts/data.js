@@ -881,10 +881,10 @@ export const ROOM_GRAPH = {
     'Guest Room 1', 'Guest Room 2', 'Guest Room 3', 'Guest Room 4', 'Guest Room 5', 'Guest Room 6',
     'Gallery'
   ],
-  'Master Bedroom': ['Landing', 'Master Closet', 'Master Bath'],
+  'Master Bedroom': ['Landing', 'Master Closet', 'Master Bath', 'Office'],
   'Master Closet': ['Master Bedroom'],
   'Master Bath': ['Master Bedroom'],
-  'Office': ['Landing'],
+  'Office': ['Landing', 'Master Bedroom'],
   'Library 2F': ['Landing', 'Library 1F', 'Observatory'],
   'Bathroom (2F NW)': ['Landing'],
   'Bathroom (2F NE)': ['Landing'],
@@ -938,8 +938,8 @@ export const TRANSIT_PASS_GRAPH = {
     'Staff Kitchen/Dining': ['Staff Bedroom 3', 'Staff Bedroom 4', 'Staff Bedroom 7']
   },
   'Landing': {
-    'Master Bedroom': ['Office', 'Bathroom (2F NW)', 'Guest Room 1'],
-    'Office': ['Master Bedroom', 'Library 2F', 'Bathroom (2F NW)', 'Bathroom (2F NE)', 'Guest Room 1', 'Guest Room 4'],
+    'Master Bedroom': ['Bathroom (2F NW)', 'Guest Room 1'],
+    'Office': ['Library 2F', 'Bathroom (2F NW)', 'Bathroom (2F NE)', 'Guest Room 1', 'Guest Room 4'],
     'Library 2F': ['Office', 'Bathroom (2F NE)', 'Guest Room 4'],
     'Bathroom (2F NW)': ['Master Bedroom', 'Office', 'Guest Room 1', 'Guest Room 2'],
     'Bathroom (2F NE)': ['Office', 'Library 2F', 'Guest Room 4', 'Guest Room 5'],
