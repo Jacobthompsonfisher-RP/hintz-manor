@@ -355,6 +355,7 @@ export class GMMysteryPanel extends HandlebarsApplicationMixin(ApplicationV2) {
     } else {
       await existingScene.view();
       await Importer.cleanupLegacySurfaceAndFog(existingScene);
+      await Importer.restoreDefaultDoorStates(existingScene);
       await Importer.preExploreSceneFog(existingScene, { pulseLights: true });
       await Importer.returnNPCTokensToStartingRooms(existingScene, activeIds);
     }

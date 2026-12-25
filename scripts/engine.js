@@ -86,6 +86,15 @@ export class Engine {
       default: HINTZ_MANOR.DEFAULTS.PLAYER_NOTEBOOK_ENABLED
     });
 
+    game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_COMMIT_MURDER, {
+      name: 'Auto-Commit Murder Without Prompting GM',
+      hint: 'When disabled (default), every emergent murder opportunity prompts the GM to confirm (and pick the weapon) or pass. Enable only for unattended simulations or automatic murder execution.',
+      scope: 'world',
+      config: true,
+      type: Boolean,
+      default: HINTZ_MANOR.DEFAULTS.AUTO_COMMIT_MURDER
+    });
+
     game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.PUBLIC_STATE, {
       scope: 'world',
       config: false,
@@ -176,6 +185,21 @@ export class Engine {
   static async savePublicState(nextState) {
     if (!game.user.isGM) return;
     await game.settings.set(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.PUBLIC_STATE, nextState);
+  }
+
+  /**
+   * Returns true if automated Manor Phase rounds should auto-commit murder without prompting the GM.
+   * Defaults to false so the murder beat is always GM-controlled unless explicitly opted in.
+   * @returns {boolean}
+   */
+  static isAutoCommitMurderEnabled() {
+    try {
+      return Boolean(
+        game?.settings?.get?.(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.AUTO_COMMIT_MURDER)
+      );
+    } catch {
+      return Boolean(HINTZ_MANOR.DEFAULTS.AUTO_COMMIT_MURDER);
+    }
   }
 
   /**
@@ -569,6 +593,7 @@ export class Engine {
     if (manorScene) {
       this._suppressTokenHook = true;
       try {
+        await Importer.restoreDefaultDoorStates(manorScene);
         await Importer.setCoatCheckBackDoorLocked(manorScene, true);
         await Importer.returnNPCTokensToStartingRooms(manorScene, resetActiveIds);
       } finally {
@@ -1709,9 +1734,10 @@ export class Engine {
           await this.saveGMState(gmState);
           Hooks?.callAll?.('hintzManorMurderOpportunityChanged', null);
         }
-      } else if (source === 'auto') {
+      } else if (source === 'auto' && this.isAutoCommitMurderEnabled()) {
         return await this.#commitMurderSolution(gmState, opportunity, null);
       } else {
+        opportunity.triggerSource = source;
         const prevKey = gmState.pendingMurderOpportunity?.key;
         gmState.pendingMurderOpportunity = opportunity;
         await this.saveGMState(gmState);
@@ -2941,18 +2967,450 @@ export class Engine {
   }
 
   /**
-   * Computes doorway-guided Foundry V14 movement waypoints for a same-floor move.
-   * Ensures tokens walk through doorways/corridors and arrive at the exact target cell.
+   * Closed 2D line-segment intersection check (returns true if AB and CD cross or touch at endpoints/collinear overlap).
+   */
+  static #segmentsIntersectClosed(ax, ay, bx, by, cx, cy, dx, dy) {
+    const eps = 1e-6;
+    if (
+      Math.max(ax, bx) < Math.min(cx, dx) - eps ||
+      Math.max(cx, dx) < Math.min(ax, bx) - eps ||
+      Math.max(ay, by) < Math.min(cy, dy) - eps ||
+      Math.max(cy, dy) < Math.min(ay, by) - eps
+    ) {
+      return false;
+    }
+
+    const cross = (px, py, qx, qy, rx, ry) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+    const onSeg = (px, py, qx, qy, rx, ry) =>
+      rx >= Math.min(px, qx) - eps &&
+      rx <= Math.max(px, qx) + eps &&
+      ry >= Math.min(py, qy) - eps &&
+      ry <= Math.max(py, qy) + eps;
+
+    const o1 = cross(ax, ay, bx, by, cx, cy);
+    const o2 = cross(ax, ay, bx, by, dx, dy);
+    const o3 = cross(cx, cy, dx, dy, ax, ay);
+    const o4 = cross(cx, cy, dx, dy, bx, by);
+
+    if (((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))) {
+      return true;
+    }
+    if (Math.abs(o1) <= eps && onSeg(ax, ay, bx, by, cx, cy)) return true;
+    if (Math.abs(o2) <= eps && onSeg(ax, ay, bx, by, dx, dy)) return true;
+    if (Math.abs(o3) <= eps && onSeg(cx, cy, dx, dy, ax, ay)) return true;
+    if (Math.abs(o4) <= eps && onSeg(cx, cy, dx, dy, bx, by)) return true;
+    return false;
+  }
+
+  /**
+   * Collects all movement-blocking wall segments (solid walls, windows, invisible railings, locked doors,
+   * pillars/tree trunks) PLUS all active Stair Zone perimeters on targetElev, while leaving unlocked doors passable.
+   */
+  static #getMovementBlockerSegments(targetElev, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const lockedState = CONST?.WALL_DOOR_STATES?.LOCKED ?? 2;
+    const rawWalls = activeScene?.walls ? Array.from(activeScene.walls) : [];
+    const blockers = [];
+
+    for (const raw of rawWalls) {
+      const w = raw?.document || raw;
+      if (!w || !Array.isArray(w.c) || w.c.length < 4) continue;
+      if (Number(w.move ?? 20) <= 0) continue;
+      if (!this.isWallOnElevation(w, targetElev, activeScene)) continue;
+
+      const isUnlockedDoor = Number(w.door ?? 0) > 0 && Number(w.ds ?? 0) !== lockedState;
+      if (isUnlockedDoor) continue;
+
+      blockers.push({ x1: w.c[0], y1: w.c[1], x2: w.c[2], y2: w.c[3] });
+    }
+
+    for (const s of this.#getStairBlockerSegments(targetElev, activeScene)) {
+      blockers.push({ x1: s.c[0], y1: s.c[1], x2: s.c[2], y2: s.c[3] });
+    }
+    return blockers;
+  }
+
+  /**
+   * Tests whether a step between grid cell centers (ax, ay) -> (bx, by) has clear corridor width
+   * without crossing any wall, locked door, or Stair Zone boundary, and without clipping wall corners.
+   */
+  static #isWalkStepClear(ax, ay, bx, by, blockers, clearancePx = 16) {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return true;
+
+    const nx = (-dy / len) * clearancePx;
+    const ny = (dx / len) * clearancePx;
+    const offsets = [
+      [0, 0],
+      [nx, ny],
+      [-nx, -ny]
+    ];
+
+    for (const [ox, oy] of offsets) {
+      const rAx = ax + ox;
+      const rAy = ay + oy;
+      const rBx = bx + ox;
+      const rBy = by + oy;
+      for (let i = 0; i < blockers.length; i++) {
+        const b = blockers[i];
+        if (this.#segmentsIntersectClosed(rAx, rAy, rBx, rBy, b.x1, b.y1, b.x2, b.y2)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Computes a collision-free, Stair-Zone-avoiding 100px grid walk path on targetElev using A*,
+   * collapsing collinear runs into crisp corner & doorway waypoints tagged with action: 'walk'.
+   * @param {{x:number,y:number}} startCell
+   * @param {{x:number,y:number}} goalCell
+   * @param {number} targetElev
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Array<{x:number,y:number,elevation:number,action:string,snapped:boolean}>|null}
+   */
+  static findGridWalkPath(startCell, goalCell, targetElev, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const { ox, oy } = Importer.getSceneOriginOffset(activeScene);
+    const totalW = activeScene?.dimensions?.width || ((activeScene?.width || 6000) + ox * 2);
+    const totalH = activeScene?.dimensions?.height || ((activeScene?.height || 4800) + oy * 2);
+    const cols = Math.max(1, Math.ceil(totalW / gridSize));
+    const rows = Math.max(1, Math.ceil(totalH / gridSize));
+
+    const startCol = Math.round((startCell?.x ?? 0) / gridSize);
+    const startRow = Math.round((startCell?.y ?? 0) / gridSize);
+    const goalCol = Math.round((goalCell?.x ?? 0) / gridSize);
+    const goalRow = Math.round((goalCell?.y ?? 0) / gridSize);
+
+    if (
+      startCol < 0 || startCol >= cols || startRow < 0 || startRow >= rows ||
+      goalCol < 0 || goalCol >= cols || goalRow < 0 || goalRow >= rows
+    ) {
+      return null;
+    }
+
+    if (startCol === goalCol && startRow === goalRow) {
+      return [
+        {
+          x: goalCol * gridSize,
+          y: goalRow * gridSize,
+          elevation: targetElev,
+          action: 'walk',
+          snapped: true
+        }
+      ];
+    }
+
+    const blockers = this.#getMovementBlockerSegments(targetElev, activeScene);
+    const totalCells = cols * rows;
+    const gScore = new Float64Array(totalCells);
+    gScore.fill(Infinity);
+    const cameFrom = new Int32Array(totalCells);
+    cameFrom.fill(-1);
+    const closed = new Uint8Array(totalCells);
+
+    const idxOf = (c, r) => r * cols + c;
+    const heuristic = (c, r) => {
+      const dc = Math.abs(c - goalCol);
+      const dr = Math.abs(r - goalRow);
+      return Math.max(dc, dr) + 0.42 * Math.min(dc, dr);
+    };
+
+    const startIdx = idxOf(startCol, startRow);
+    const goalIdx = idxOf(goalCol, goalRow);
+    gScore[startIdx] = 0;
+
+    // Binary min-heap keyed by fScore
+    const heapNodes = [startIdx];
+    const heapF = [heuristic(startCol, startRow)];
+    const heapPush = (node, f) => {
+      heapNodes.push(node);
+      heapF.push(f);
+      let i = heapNodes.length - 1;
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heapF[p] <= heapF[i]) break;
+        [heapNodes[p], heapNodes[i]] = [heapNodes[i], heapNodes[p]];
+        [heapF[p], heapF[i]] = [heapF[i], heapF[p]];
+        i = p;
+      }
+    };
+    const heapPop = () => {
+      const top = heapNodes[0];
+      const lastNode = heapNodes.pop();
+      const lastF = heapF.pop();
+      if (heapNodes.length > 0) {
+        heapNodes[0] = lastNode;
+        heapF[0] = lastF;
+        let i = 0;
+        const n = heapNodes.length;
+        while (true) {
+          let smallest = i;
+          const l = (i << 1) + 1;
+          const r = l + 1;
+          if (l < n && heapF[l] < heapF[smallest]) smallest = l;
+          if (r < n && heapF[r] < heapF[smallest]) smallest = r;
+          if (smallest === i) break;
+          [heapNodes[i], heapNodes[smallest]] = [heapNodes[smallest], heapNodes[i]];
+          [heapF[i], heapF[smallest]] = [heapF[smallest], heapF[i]];
+          i = smallest;
+        }
+      }
+      return top;
+    };
+
+    const dirs = [
+      [1, 0, 1.0],
+      [-1, 0, 1.0],
+      [0, 1, 1.0],
+      [0, -1, 1.0],
+      [1, 1, 1.42],
+      [1, -1, 1.42],
+      [-1, 1, 1.42],
+      [-1, -1, 1.42]
+    ];
+
+    let found = false;
+    while (heapNodes.length > 0) {
+      const curr = heapPop();
+      if (closed[curr]) continue;
+      if (curr === goalIdx) {
+        found = true;
+        break;
+      }
+      closed[curr] = 1;
+
+      const c = curr % cols;
+      const r = (curr / cols) | 0;
+      const ax = c * gridSize + gridSize / 2;
+      const ay = r * gridSize + gridSize / 2;
+      const baseG = gScore[curr];
+
+      for (let d = 0; d < dirs.length; d++) {
+        const [dc, dr, stepCost] = dirs[d];
+        const nc = c + dc;
+        const nr = r + dr;
+        if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+        const nIdx = idxOf(nc, nr);
+        if (closed[nIdx]) continue;
+
+        const bx = nc * gridSize + gridSize / 2;
+        const by = nr * gridSize + gridSize / 2;
+
+        // Never enter any active V14 Stair Zone cell
+        if (this.isPointInStairZone(bx, by, targetElev, activeScene)) continue;
+
+        const tentG = baseG + stepCost;
+        if (tentG >= gScore[nIdx]) continue;
+
+        if (!this.#isWalkStepClear(ax, ay, bx, by, blockers)) continue;
+
+        gScore[nIdx] = tentG;
+        cameFrom[nIdx] = curr;
+        heapPush(nIdx, tentG + heuristic(nc, nr));
+      }
+    }
+
+    if (!found) return null;
+
+    const rawCells = [];
+    let trace = goalIdx;
+    while (trace !== -1 && trace !== startIdx) {
+      const c = trace % cols;
+      const r = (trace / cols) | 0;
+      rawCells.push({ col: c, row: r });
+      trace = cameFrom[trace];
+    }
+    rawCells.reverse();
+
+    // Collapse collinear runs (keeping start -> turn corners -> goal) so tokens glide cleanly down hallways
+    const simplified = [];
+    let prevCol = startCol;
+    let prevRow = startRow;
+    for (let i = 0; i < rawCells.length; i++) {
+      const cur = rawCells[i];
+      const next = rawCells[i + 1];
+      if (next) {
+        const dx1 = cur.col - prevCol;
+        const dy1 = cur.row - prevRow;
+        const dx2 = next.col - cur.col;
+        const dy2 = next.row - cur.row;
+        if (dx1 === dx2 && dy1 === dy2) {
+          prevCol = cur.col;
+          prevRow = cur.row;
+          continue;
+        }
+      }
+      simplified.push({
+        x: cur.col * gridSize,
+        y: cur.row * gridSize,
+        elevation: targetElev,
+        action: 'walk',
+        snapped: true
+      });
+      prevCol = cur.col;
+      prevRow = cur.row;
+    }
+
+    return simplified;
+  }
+
+  /**
+   * Resolves outside-stairwell approach cells (never inside a V14 Stair Zone) on the departure and arrival
+   * floors for cross-floor NPC movement so tokens visibly walk to/from the stairs without triggering changeLevel dialogs.
+   * @param {string|null} fromRoom
+   * @param {string|null} toRoom
+   * @param {{x:number,y:number,elevation?:number}} startDoc
+   * @param {{x:number,y:number,elevation:number,level?:string}} placement
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {{stairId: string, departApproach: Object, arriveApproach: Object}|null}
+   */
+  static resolveStairTransition(fromRoom, toRoom, startDoc, placement, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    if (!activeScene || !startDoc || !placement) return null;
+
+    const startElev = startDoc.elevation ?? 0;
+    const endElev = placement.elevation ?? startElev;
+    if (startElev === endElev) return null;
+
+    const fromFloor = MANOR_FLOORS.find(f => startElev >= f.bottom && startElev < f.top);
+    const toFloor = MANOR_FLOORS.find(f => endElev >= f.bottom && endElev < f.top);
+    if (!fromFloor || !toFloor) return null;
+
+    // Unpadded grid cells immediately outside each Stair Zone opening per floor
+    const STAIR_APPROACHES = {
+      'central-1f-2f': {
+        Hintz1f: [[1600, 2800], [1700, 2800]],
+        Hintz2fa: [[1600, 2400], [1700, 2400]]
+      },
+      'central-2f-roof': {
+        Hintz2fa: [[1400, 2400], [1500, 2400]],
+        HintzRoof: [[1400, 2900], [1500, 2900]]
+      },
+      'kitchen-stairs': {
+        HintzBasement: [[1100, 3300], [1100, 3400]],
+        Hintz1f: [[1100, 3300], [1200, 3300]],
+        Hintz2fa: [[1100, 3300], [1200, 3300]]
+      },
+      'sw-roof-stairs': {
+        Hintz1f: [[1100, 3400], [1200, 3400]],
+        Hintz2fa: [[1100, 3400], [1200, 3400]],
+        HintzRoof: [[1100, 3400], [1200, 3400]]
+      },
+      'library-spiral': {
+        Hintz1f: [[2200, 1900], [2200, 2000]],
+        Hintz2fa: [[2300, 2100], [2400, 2100], [2500, 1900]],
+        HintzRoof: [[2200, 1900], [2200, 2000], [2300, 2100]]
+      },
+      'outdoor-basement': {
+        HintzBasement: [[1600, 1700], [1700, 1700]],
+        Hintz1f: [[1600, 1300], [1700, 1300]]
+      }
+    };
+
+    const librarySpaces = new Set(['Library 1F', 'Library 2F', 'Observatory']);
+    let preferredId = null;
+    if (librarySpaces.has(fromRoom) && librarySpaces.has(toRoom)) {
+      preferredId = 'library-spiral';
+    } else if (fromRoom === 'Garden' || toRoom === 'Garden') {
+      preferredId = 'outdoor-basement';
+    } else if (fromRoom === 'Tearoom' || toRoom === 'Tearoom') {
+      preferredId = 'sw-roof-stairs';
+    } else if (
+      fromRoom === 'Kitchen' ||
+      toRoom === 'Kitchen' ||
+      fromRoom === 'Wine Cellar' ||
+      toRoom === 'Wine Cellar' ||
+      fromRoom === 'Pantry' ||
+      toRoom === 'Pantry'
+    ) {
+      preferredId = 'kitchen-stairs';
+    } else if (
+      (fromFloor.key === 'Hintz1f' && toFloor.key === 'Hintz2fa') ||
+      (fromFloor.key === 'Hintz2fa' && toFloor.key === 'Hintz1f')
+    ) {
+      preferredId = 'central-1f-2f';
+    } else if (
+      (fromFloor.key === 'Hintz2fa' && toFloor.key === 'HintzRoof') ||
+      (fromFloor.key === 'HintzRoof' && toFloor.key === 'Hintz2fa')
+    ) {
+      preferredId = 'central-2f-roof';
+    }
+
+    const candidateIds = preferredId && STAIR_APPROACHES[preferredId]?.[fromFloor.key] && STAIR_APPROACHES[preferredId]?.[toFloor.key]
+      ? [preferredId]
+      : Object.keys(STAIR_APPROACHES).filter(
+          id => STAIR_APPROACHES[id][fromFloor.key] && STAIR_APPROACHES[id][toFloor.key]
+        );
+
+    if (candidateIds.length === 0) return null;
+
+    const { ox, oy } = Importer.getSceneOriginOffset(activeScene);
+    const levels = Array.from(activeScene.levels || []);
+    const toLevelDoc = levels.find(
+      l => l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === toFloor.key || l.name === toFloor.name
+    );
+    const tokenFields = foundry?.documents?.BaseToken?.schema?.fields || {};
+
+    let best = null;
+    let bestScore = Infinity;
+    for (const stairId of candidateIds) {
+      const depList = STAIR_APPROACHES[stairId][fromFloor.key];
+      const arrList = STAIR_APPROACHES[stairId][toFloor.key];
+      for (const [dx, dy] of depList) {
+        const px = dx + ox;
+        const py = dy + oy;
+        const d1 = Math.hypot(px - (startDoc.x ?? 0), py - (startDoc.y ?? 0));
+        for (const [ax, ay] of arrList) {
+          const qx = ax + ox;
+          const qy = ay + oy;
+          const d2 = Math.hypot(qx - placement.x, qy - placement.y);
+          if (d1 + d2 < bestScore) {
+            bestScore = d1 + d2;
+            const arrivePatch = { x: qx, y: qy, elevation: endElev };
+            if (placement.level) arrivePatch.level = placement.level;
+            else if ('level' in tokenFields && toLevelDoc) arrivePatch.level = toLevelDoc.id;
+            best = {
+              stairId,
+              departApproach: { x: px, y: py, elevation: startElev },
+              arriveApproach: arrivePatch
+            };
+          }
+        }
+      }
+    }
+
+    return best;
+  }
+
+  /**
+   * Computes collision-free, Stair-Zone-avoiding Foundry V14 movement waypoints (action: 'walk') for a same-floor move.
+   * Uses the 100px grid A* pathfinder first, falling back to doorway-portal snapping if a custom GM wall blocks all grid routes.
    * @param {TokenDocument|Token} tokenDoc
    * @param {{x:number,y:number,elevation:number}} placement
    * @param {Object} [options]
-   * @returns {Array<{x:number,y:number,elevation:number,snapped:boolean}>}
+   * @returns {Array<{x:number,y:number,elevation:number,action:string,snapped:boolean}>}
    */
   static computeMoveWaypoints(tokenDoc, placement, { fromRoom = null, viaHallway = null, toRoom = null, scene = canvas?.scene } = {}) {
     const doc = tokenDoc?.document || tokenDoc;
     const activeScene = scene || canvas?.scene;
     const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
     const elev = placement.elevation ?? doc?.elevation ?? 0;
+
+    const gridPath = this.findGridWalkPath(
+      { x: doc?.x ?? placement.x, y: doc?.y ?? placement.y },
+      { x: placement.x, y: placement.y },
+      elev,
+      activeScene
+    );
+    if (gridPath && gridPath.length > 0) {
+      return gridPath;
+    }
+
     const wPx = (doc?.width || 1) * gridSize;
     const hPx = (doc?.height || 1) * gridSize;
 
@@ -3013,25 +3471,26 @@ export class Engine {
       }
     }
 
-    rawWaypoints.push({ x: placement.x, y: placement.y, elevation: elev, snapped: true });
+    rawWaypoints.push({ x: placement.x, y: placement.y, elevation: elev, action: 'walk', snapped: true });
 
     const deduped = [];
     for (const wp of rawWaypoints) {
       const prev = deduped[deduped.length - 1];
       if (!prev && wp.x === doc?.x && wp.y === doc?.y) continue;
       if (prev && prev.x === wp.x && prev.y === wp.y) continue;
-      deduped.push(wp);
+      deduped.push({ ...wp, action: 'walk', snapped: true });
     }
 
     if (deduped.length === 0) {
-      deduped.push({ x: placement.x, y: placement.y, elevation: elev, snapped: true });
+      deduped.push({ x: placement.x, y: placement.y, elevation: elev, action: 'walk', snapped: true });
     }
     return deduped;
   }
 
   /**
-   * Moves a single token using V14 unconstrained doorway-guided movement (same floor) or direct
-   * teleport (cross-floor), and enforces exact target coordinates afterward so walls/doors never trap it.
+   * Moves a single token using V14 'walk' grid waypoints that steer cleanly through unlocked doorways
+   * and around walls, pillars, and Stair Zones. On cross-floor moves, walks to/from the outside stair landing
+   * on whichever level is currently viewed and teleports across levels so V14 changeLevel prompts never fire.
    * @param {TokenDocument|Token} tokenDoc
    * @param {{x:number,y:number,elevation:number,level?:string}} placement
    * @param {Object} [options]
@@ -3046,11 +3505,76 @@ export class Engine {
     const isCrossFloor = (doc.elevation ?? 0) !== targetElev || (targetLevel && doc.level !== targetLevel);
     const activeLevelId = canvas?.level?.id ?? canvas?.scene?.activeLevel?.id ?? null;
     const hasRenderedObject = Boolean(doc.object && doc.object.visible !== false);
-    const isOnViewedLevel = activeLevelId
+    const isStartOnViewedLevel = activeLevelId
       ? (!doc.level || doc.level === activeLevelId)
       : (doc.object !== undefined ? hasRenderedObject : true);
+    const isDestOnViewedLevel = activeLevelId
+      ? (!targetLevel || targetLevel === activeLevelId)
+      : (!isCrossFloor && isStartOnViewedLevel);
 
-    if (isCrossFloor || !isOnViewedLevel) {
+    const runWalkWaypoints = async (wps) => {
+      if (!wps || wps.length === 0 || typeof doc.move !== 'function') return;
+      try {
+        await doc.move(wps, {
+          showRuler: false,
+          constrainOptions: { ignoreWalls: true, ignoreCost: true }
+        });
+      } catch (err) {
+        console.debug(`${HINTZ_MANOR.TITLE} | TokenDocument.move warning (${doc.name}):`, err);
+      }
+    };
+
+    if (isCrossFloor) {
+      if (!isStartOnViewedLevel && !isDestOnViewedLevel) {
+        await doc.update(placement, { teleport: true, animate: false });
+        return true;
+      }
+
+      const transition = this.resolveStairTransition(fromRoom, toRoom, doc, placement, scene);
+      if (isStartOnViewedLevel && transition?.departApproach && typeof doc.move === 'function') {
+        const dep = transition.departApproach;
+        if (Math.abs((doc.x ?? 0) - dep.x) > 1 || Math.abs((doc.y ?? 0) - dep.y) > 1) {
+          const departWps = this.findGridWalkPath(
+            { x: doc.x ?? dep.x, y: doc.y ?? dep.y },
+            dep,
+            dep.elevation,
+            scene
+          );
+          if (departWps && departWps.length > 0) {
+            await runWalkWaypoints(departWps);
+          }
+        }
+      }
+
+      if (isDestOnViewedLevel && transition?.arriveApproach && typeof doc.move === 'function') {
+        const arr = transition.arriveApproach;
+        await doc.update(arr, { teleport: true, animate: false });
+        if (Math.abs(arr.x - placement.x) > 1 || Math.abs(arr.y - placement.y) > 1) {
+          const arriveWps = this.findGridWalkPath(
+            { x: arr.x, y: arr.y },
+            { x: placement.x, y: placement.y },
+            targetElev,
+            scene
+          );
+          if (arriveWps && arriveWps.length > 0) {
+            await runWalkWaypoints(arriveWps);
+          }
+        }
+      } else {
+        await doc.update(placement, { teleport: true, animate: false });
+      }
+
+      const crossArrived =
+        Math.abs((doc.x ?? 0) - placement.x) <= 1 &&
+        Math.abs((doc.y ?? 0) - placement.y) <= 1 &&
+        (doc.elevation ?? 0) === targetElev;
+      if (!crossArrived) {
+        await doc.update(placement, { teleport: true, animate: false });
+      }
+      return true;
+    }
+
+    if (!isStartOnViewedLevel) {
       await doc.update(placement, { teleport: true, animate: false });
       return true;
     }
@@ -3062,16 +3586,7 @@ export class Engine {
       scene
     });
 
-    if (typeof doc.move === 'function') {
-      try {
-        await doc.move(waypoints, {
-          showRuler: false,
-          constrainOptions: { ignoreWalls: true, ignoreCost: true }
-        });
-      } catch (err) {
-        console.debug(`${HINTZ_MANOR.TITLE} | TokenDocument.move warning (${doc.name}):`, err);
-      }
-    }
+    await runWalkWaypoints(waypoints);
 
     const arrived =
       Math.abs((doc.x ?? 0) - placement.x) <= 1 &&

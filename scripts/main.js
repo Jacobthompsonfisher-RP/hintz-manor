@@ -81,7 +81,7 @@ export class AppManager {
     const content = `
       <div class="hintz-manor-app" style="padding: 0.4rem;">
         <p><strong>${escape(opportunity.killerName)}</strong> (<em>${escape(opportunity.motive)}</em>) is alone and unseen with <strong>${escape(opportunity.victimName)}</strong> inside <strong>${escape(opportunity.murderRoom)}</strong> (Round ${opportunity.round}).</p>
-        <p class="hm-muted-text">Because this resulted from manual movement, the murder will not occur automatically.</p>
+        <p class="hm-muted-text">Confirm whether to trigger the murder beat now (and choose which prior weapon was used) or pass to continue play.</p>
         <div class="hm-form-group" style="margin-top: 0.5rem;">
           <label>Retroactive Weapon from Prior Solo Visit</label>
           <select name="weaponChoice">

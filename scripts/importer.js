@@ -14,6 +14,24 @@ const WALL_PRESETS = {
  * with padding-corrected walls/doors/regions/tokens, cross-level visibility, and native Shared Fog.
  */
 export class Importer {
+  static _cachedGeometry = null;
+
+  /**
+   * Loads and caches data/manor-geometry.json when running in Foundry VTT (or returns pre-seeded cache).
+   * @returns {Promise<Object|null>}
+   */
+  static async loadCanonicalGeometry() {
+    if (this._cachedGeometry) return this._cachedGeometry;
+    if (typeof fetch !== 'function') return null;
+    try {
+      const response = await fetch('modules/hintz-manor/data/manor-geometry.json');
+      if (!response?.ok) return null;
+      this._cachedGeometry = await response.json();
+      return this._cachedGeometry;
+    } catch {
+      return null;
+    }
+  }
   /**
    * Resolves a valid Actor subtype for the active game system using Foundry V14's Actor.TYPES.
    * Excludes CONST.BASE_DOCUMENT_TYPE ('base').
@@ -1193,6 +1211,7 @@ export class Importer {
       return null;
     }
     const geometry = await response.json();
+    this._cachedGeometry = geometry;
 
     const groundSpec = geometry.Hintz1f?.resolution || { pixels_per_grid: 100, map_size: { x: 60, y: 48 } };
     const ppg = groundSpec.pixels_per_grid || 100;
@@ -1524,7 +1543,7 @@ export class Importer {
 
       const door = Number(w.door ?? preset.door);
       const rawDs = Number(w.ds ?? preset.ds);
-      const normalizedDs = door > 0 ? (rawDs === lockedState ? lockedState : 0) : 0;
+      const normalizedDs = door > 0 ? rawDs : 0;
       const dir = Number(w.dir ?? 0);
       const move = Number(w.move ?? preset.move);
       const sight = Number(w.sight ?? preset.sight);
@@ -1602,6 +1621,106 @@ export class Importer {
       `${HINTZ_MANOR.TITLE}: Exported manor-geometry.json (${exported.totalSegments} segments — ${summary}).`
     );
     return exported;
+  }
+
+  /**
+   * Restores all door WallDocuments on a Hintz Manor scene back to their canonical default door states
+   * (ds: 0 Closed, ds: 1 Open, ds: 2 Locked) defined in manor-geometry.json.
+   * Called on Reset Mystery / 1-Click Full Setup so doors toggled during play return to their map defaults.
+   * @param {Scene} [scene=canvas?.scene]
+   * @param {Object|null} [geometry=null]
+   * @returns {Promise<boolean>}
+   */
+  static async restoreDefaultDoorStates(scene = canvas?.scene, geometry = null) {
+    if (!game.user?.isGM || !scene) return false;
+
+    const geo = geometry || (await this.loadCanonicalGeometry());
+    if (!geo) return false;
+
+    const { ox, oy } = this.getSceneOriginOffset(scene);
+    const levelDocs = Array.from(scene.levels || []);
+    const levelIdToFloorKey = new Map();
+    for (const floor of MANOR_FLOORS) {
+      const match = levelDocs.find(
+        l =>
+          l.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.FLOOR_KEY) === floor.key ||
+          l.name === floor.name ||
+          (l.elevation && l.elevation.bottom === floor.bottom && l.elevation.top === floor.top)
+      );
+      if (match?.id) levelIdToFloorKey.set(match.id, floor.key);
+    }
+
+    const doorsByFloor = new Map();
+    for (const floor of MANOR_FLOORS) {
+      const segs = (geo[floor.key]?.segments || []).filter(
+        s => Array.isArray(s.c) && s.c.length >= 4 && (s.kind === 'door' || Number(s.door ?? 0) > 0)
+      );
+      doorsByFloor.set(floor.key, segs);
+    }
+
+    const updates = [];
+    for (const rawWall of Array.from(scene.walls || [])) {
+      const w = rawWall?.document || rawWall;
+      if (!w || !(Number(w.door ?? 0) > 0) || !Array.isArray(w.c) || w.c.length < 4) continue;
+
+      let floorKey = null;
+      const wallLevelIds = w.levels instanceof Set
+        ? Array.from(w.levels)
+        : Array.isArray(w.levels)
+          ? w.levels
+          : w.level
+            ? [w.level]
+            : [];
+      for (const lid of wallLevelIds) {
+        const fk = levelIdToFloorKey.get(lid);
+        if (fk) {
+          floorKey = fk;
+          break;
+        }
+      }
+      if (!floorKey && w.elevation && Number.isFinite(w.elevation.bottom)) {
+        const elevFloor = MANOR_FLOORS.find(
+          f => w.elevation.bottom >= f.bottom && w.elevation.bottom < f.top
+        );
+        if (elevFloor) floorKey = elevFloor.key;
+      }
+      if (!floorKey) floorKey = 'Hintz1f';
+
+      const lx1 = w.c[0] - ox;
+      const ly1 = w.c[1] - oy;
+      const lx2 = w.c[2] - ox;
+      const ly2 = w.c[3] - oy;
+
+      // Coat Check's back door lock is managed explicitly per mystery phase
+      if (
+        floorKey === 'Hintz1f' &&
+        Math.abs(lx1 - 2300) <= 1 &&
+        Math.abs(lx2 - 2300) <= 1 &&
+        Math.abs(Math.min(ly1, ly2) - 3700) <= 1 &&
+        Math.abs(Math.max(ly1, ly2) - 3800) <= 1
+      ) {
+        continue;
+      }
+
+      const candidates = doorsByFloor.get(floorKey) || [];
+      const matchedSeg = candidates.find(seg => {
+        const [sx1, sy1, sx2, sy2] = seg.c;
+        return (
+          (Math.abs(lx1 - sx1) <= 1 && Math.abs(ly1 - sy1) <= 1 && Math.abs(lx2 - sx2) <= 1 && Math.abs(ly2 - sy2) <= 1) ||
+          (Math.abs(lx1 - sx2) <= 1 && Math.abs(ly1 - sy2) <= 1 && Math.abs(lx2 - sx1) <= 1 && Math.abs(ly2 - sy1) <= 1)
+        );
+      });
+      if (!matchedSeg) continue;
+
+      const defaultDs = Number(matchedSeg.ds ?? WALL_PRESETS.door.ds);
+      if (Number(w.ds ?? 0) !== defaultDs) {
+        updates.push({ _id: w.id, ds: defaultDs });
+      }
+    }
+
+    if (updates.length === 0) return false;
+    await scene.updateEmbeddedDocuments('Wall', updates);
+    return true;
   }
 
   /**

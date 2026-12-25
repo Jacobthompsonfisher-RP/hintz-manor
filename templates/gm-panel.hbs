@@ -26,7 +26,7 @@
     {{#if pendingMurder}}
       <div class="hm-opportunity-banner">
         <div class="hm-opportunity-head">
-          <span><i class="fa-solid fa-dagger"></i> <strong>Murder Opportunity Detected (Manual Move — Round {{pendingMurder.round}})</strong></span>
+          <span><i class="fa-solid fa-dagger"></i> <strong>Murder Opportunity Detected (Round {{pendingMurder.round}})</strong></span>
           <span class="hm-badge hm-badge-danger">{{pendingMurder.murderRoom}}</span>
         </div>
         <p class="hm-detail-line">
@@ -110,7 +110,7 @@
               {{/if}}
             </p>
           {{else}}
-            <p class="hm-muted-text">No killer or weapon is pre-selected. Automated rounds commit emergent murder automatically when an armed suspect catches Hintz alone &amp; unseen; manual GM moves prompt you to confirm or pass.</p>
+            <p class="hm-muted-text">No killer or weapon is pre-selected. Whenever an armed suspect catches Hintz alone &amp; unseen, you are prompted with a Murder Opportunity to confirm (and pick the weapon) or pass.</p>
           {{/if}}
           <label class="hm-cast-item" style="margin-top: 0.45rem;">
             <input type="checkbox" data-action="toggleAutoNpcMove" {{#if autoExecuteNpcMove}}checked{{/if}} />

@@ -12,7 +12,8 @@ export const HINTZ_MANOR = {
     CO_TRAVEL_PROBABILITY: 'coTravelProbability',
     HOST_GROUP_AFFINITY: 'hostGroupAffinity',
     NOVELTY_WEIGHT: 'noveltyWeight',
-    AUTO_EXECUTE_NPC_MOVE: 'autoExecuteNPCMove'
+    AUTO_EXECUTE_NPC_MOVE: 'autoExecuteNPCMove',
+    AUTO_COMMIT_MURDER: 'autoCommitMurder'
   },
   FLAGS: {
     NPC_ID: 'npcId',
@@ -32,6 +33,7 @@ export const HINTZ_MANOR = {
     HOST_GROUP_AFFINITY: 0.5,
     NOVELTY_WEIGHT: 0.7,
     AUTO_EXECUTE_NPC_MOVE: true,
+    AUTO_COMMIT_MURDER: false,
     MAX_TRANSIT_SQUARES: 8.5
   },
   PHASES: {
