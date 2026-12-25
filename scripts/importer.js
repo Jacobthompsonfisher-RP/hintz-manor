@@ -865,6 +865,59 @@ export class Importer {
             }))
           );
           changed = true;
+          upperWalls = Array.from(scene.walls || []).filter(is2FWall);
+        }
+
+        // Re-align legacy -12px shifted 2F Garden tree LIMITED segments ([3088..4488] -> [3100..4500])
+        const legacyShifted2FX = new Set([2801, 2851, 2951, 3088, 3151, 3176, 3238, 3376, 3888, 4051, 4326, 4488]);
+        const shifted2FTreeIds = upperWalls
+          .filter(
+            w =>
+              Array.isArray(w.c) &&
+              w.sight === 10 &&
+              (legacyShifted2FX.has(Math.round(w.c[0] - ox)) || legacyShifted2FX.has(Math.round(w.c[2] - ox)))
+          )
+          .map(w => w.id);
+        if (shifted2FTreeIds.length > 0) {
+          await scene.deleteEmbeddedDocuments('Wall', shifted2FTreeIds);
+          changed = true;
+          upperWalls = Array.from(scene.walls || []).filter(is2FWall);
+
+          const aligned2FTreeSegments = [
+            [3100, 3351, 2863, 3426],
+            [2813, 3763, 2863, 3426],
+            [3188, 3926, 2963, 3926],
+            [3250, 3626, 3100, 3351],
+            [4063, 3601, 3388, 3363],
+            [3163, 2938, 3388, 3363],
+            [4338, 3526, 4063, 3601],
+            [3900, 2938, 4500, 3213],
+            [4500, 3213, 4338, 3526],
+            [3900, 2938, 3163, 2938],
+            [3250, 3626, 3188, 3926],
+            [2963, 3926, 2813, 3763]
+          ].filter(seg => !upperWalls.some(w => hasSameSegment(w, seg)));
+
+          if (aligned2FTreeSegments.length > 0) {
+            const wallFields = foundry.documents?.BaseWall?.schema?.fields || {};
+            const scope2F = {};
+            if ('levels' in wallFields) scope2F.levels = [level2F.id];
+            else if ('level' in wallFields) scope2F.level = level2F.id;
+            if ('elevation' in wallFields) scope2F.elevation = { bottom: 10, top: 20 };
+            await scene.createEmbeddedDocuments(
+              'Wall',
+              aligned2FTreeSegments.map(([x1, y1, x2, y2]) => ({
+                c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
+                door: 0,
+                ds: 0,
+                move: 20,
+                sight: 10,
+                light: 10,
+                sound: 10,
+                ...scope2F
+              }))
+            );
+          }
         }
       }
 
@@ -930,7 +983,15 @@ export class Importer {
 
         // Split any unbroken Tearoom west wall ([1100, 3200..3700]) to open y=3400..3500 into the SW stairwell,
         // remove any legacy south-side wall on the Central Roof Stairs ([1400..1600, 2900]),
+        // replace legacy coarse Roof canopy lines ([2700,3500..4550,3700]) with contoured LIMITED tree walls,
         // and backfill invisible stairwell railings around both the Central (N, E, W) and South-Western (N, S) Roof staircases.
+        const legacyCanopySegs = [
+          [2700, 3500, 3200, 3300],
+          [3200, 3300, 3800, 2850],
+          [3800, 2850, 4550, 2950],
+          [4550, 2950, 4550, 3700]
+        ];
+        const hadLegacyCanopy = roofWalls.some(w => legacyCanopySegs.some(seg => hasSameSegment(w, seg)));
         const obsoleteRoofWallIds = roofWalls
           .filter(w => {
             if (!Array.isArray(w.c)) return false;
@@ -941,7 +1002,8 @@ export class Importer {
               Math.min(y1, y2) === 3200 + oy &&
               Math.max(y1, y2) === 3700 + oy;
             const isLegacyCentralStairSouth = hasSameSegment(w, [1400, 2900, 1600, 2900]);
-            return isUnbrokenTearoomWest || isLegacyCentralStairSouth;
+            const isLegacyCanopy = legacyCanopySegs.some(seg => hasSameSegment(w, seg));
+            return isUnbrokenTearoomWest || isLegacyCentralStairSouth || isLegacyCanopy;
           })
           .map(w => w.id);
 
@@ -958,7 +1020,17 @@ export class Importer {
           { seg: [1400, 2500, 1600, 2500], kind: 'invisible' },
           { seg: [1600, 2900, 1600, 2500], kind: 'invisible' },
           { seg: [900, 3400, 1100, 3400], kind: 'invisible' },
-          { seg: [900, 3500, 1100, 3500], kind: 'invisible' }
+          { seg: [900, 3500, 1100, 3500], kind: 'invisible' },
+          ...(hadLegacyCanopy
+            ? [
+                { seg: [4075, 3601, 3400, 3363], kind: 'limitedWall' },
+                { seg: [3912, 2938, 4512, 3213], kind: 'limitedWall' },
+                { seg: [4512, 3213, 4350, 3526], kind: 'limitedWall' },
+                { seg: [3912, 2938, 3175, 2938], kind: 'limitedWall' },
+                { seg: [4350, 3526, 4075, 3601], kind: 'limitedWall' },
+                { seg: [3175, 2938, 3400, 3363], kind: 'limitedWall' }
+              ]
+            : [])
         ];
         const missingRoofWalls = requiredRoofSegments.filter(
           ({ seg }) => !roofWalls.some(w => hasSameSegment(w, seg))
@@ -967,7 +1039,10 @@ export class Importer {
           await scene.createEmbeddedDocuments(
             'Wall',
             missingRoofWalls.map(({ seg: [x1, y1, x2, y2], kind }) => {
-              const wp = WALL_PRESETS[kind] || WALL_PRESETS.invisible;
+              const wp =
+                kind === 'limitedWall'
+                  ? { door: 0, ds: 0, move: 20, sight: 10, light: 10, sound: 10 }
+                  : (WALL_PRESETS[kind] || WALL_PRESETS.invisible);
               return {
                 c: [x1 + ox, y1 + oy, x2 + ox, y2 + oy],
                 door: wp.door,
@@ -980,6 +1055,16 @@ export class Importer {
               };
             })
           );
+          changed = true;
+        }
+      }
+
+      // Sync canonical default door states (16 default-open doors, 31 closed, 1 locked) on one-time geometry upgrade
+      if (await this.restoreDefaultDoorStates(scene)) {
+        changed = true;
+      }
+      if (!isSolvingPhase) {
+        if (await this.setCoatCheckBackDoorLocked(scene, true)) {
           changed = true;
         }
       }

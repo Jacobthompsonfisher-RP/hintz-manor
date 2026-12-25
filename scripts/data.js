@@ -4,7 +4,7 @@
 export const HINTZ_MANOR = {
   ID: 'hintz-manor',
   TITLE: 'Hintz Manor',
-  GEOMETRY_VERSION: '2.2.5',
+  GEOMETRY_VERSION: '2.2.8',
   GM_CASE_JOURNAL_NAME: 'Hintz Manor — GM Case File',
   SETTINGS: {
     PUBLIC_STATE: 'publicState',
