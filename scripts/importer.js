@@ -1175,7 +1175,10 @@ export class Importer {
     }
 
     if (rescueUpdates.length > 0) {
-      await scene.updateEmbeddedDocuments('Token', rescueUpdates, { teleport: true, animate: false });
+      await this.withStairRegionsSuspended(scene, async () => {
+        for (const t of allTokens) t.stopMovement?.();
+        await scene.updateEmbeddedDocuments('Token', rescueUpdates, { teleport: true, animate: false });
+      });
       changed = true;
     }
 
@@ -2027,6 +2030,54 @@ export class Importer {
   }
 
   /**
+   * Temporarily disables changeLevel behaviors on Hintz Manor Stair Zone Regions while executing
+   * a bulk administrative token reposition (such as Reset Mystery or token rescue) so straight-line
+   * coordinate updates across the map can never trigger a V14 floor-selection prompt.
+   * @param {Scene} scene
+   * @param {Function} fn
+   * @returns {Promise<any>}
+   */
+  static async withStairRegionsSuspended(scene, fn) {
+    if (!scene) return await fn();
+
+    const toggled = [];
+    try {
+      for (const rawRegion of Array.from(scene.regions || [])) {
+        const reg = rawRegion?.document || rawRegion;
+        const isStair =
+          reg?.getFlag?.(HINTZ_MANOR.ID, 'isStairZone') === true ||
+          Boolean(reg?.getFlag?.(HINTZ_MANOR.ID, HINTZ_MANOR.FLAGS.STAIR_ID)) ||
+          String(reg?.name || '').startsWith('Stairs:');
+        if (!isStair || typeof reg.updateEmbeddedDocuments !== 'function') continue;
+
+        const activeBehaviors = Array.from(reg.behaviors || []).filter(
+          b => b?.type === 'changeLevel' && !b.disabled && b.id
+        );
+        if (activeBehaviors.length > 0) {
+          await reg
+            .updateEmbeddedDocuments(
+              'RegionBehavior',
+              activeBehaviors.map(b => ({ _id: b.id, disabled: true }))
+            )
+            .catch(() => {});
+          toggled.push({ reg, ids: activeBehaviors.map(b => b.id) });
+        }
+      }
+
+      return await fn();
+    } finally {
+      for (const { reg, ids } of toggled) {
+        await reg
+          .updateEmbeddedDocuments(
+            'RegionBehavior',
+            ids.map(id => ({ _id: id, disabled: false }))
+          )
+          .catch(() => {});
+      }
+    }
+  }
+
+  /**
    * Returns Lord Hintz + all active NPC tokens to their startingRoom ('Dining Room'),
    * syncing active cast membership and clearing any 'dead' overlay on Lord Hintz.
    * @param {Scene} [scene=canvas?.scene]
@@ -2094,7 +2145,10 @@ export class Importer {
     }
 
     if (updates.length > 0) {
-      await scene.updateEmbeddedDocuments('Token', updates, { teleport: true, animate: false });
+      await this.withStairRegionsSuspended(scene, async () => {
+        for (const { token } of npcTokens) token.stopMovement?.();
+        await scene.updateEmbeddedDocuments('Token', updates, { teleport: true, animate: false });
+      });
     }
     return updates.length;
   }

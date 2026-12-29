@@ -24,13 +24,39 @@ export class Engine {
   static _suppressTokenHook = false;
 
   /**
-   * Serializes async state mutations so concurrent token/turn updates never overwrite each other.
+   * Awaits a promise with a strict upper bound so a paused Foundry Region behavior or inactive-level
+   * animation promise can never permanently deadlock Engine._queue.
+   * @param {Promise<any>|null|undefined} promise
+   * @param {number} maxMs
+   * @returns {Promise<any>}
+   */
+  static async #awaitWithTimeout(promise, maxMs = 3000) {
+    if (!promise || typeof promise.then !== 'function') return undefined;
+    let timer = null;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise(resolve => {
+          timer = setTimeout(() => resolve('__hm_timeout__'), maxMs);
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Serializes async state mutations so concurrent token/turn updates never overwrite each other,
+   * with a safety release ceiling so an external hook hang can never brick future rounds or resets.
    * @param {Function} fn
    * @returns {Promise<any>}
    */
   static _enqueue(fn) {
     const run = this._queue.then(fn, fn);
-    this._queue = run.catch(() => {});
+    this._queue = this.#awaitWithTimeout(
+      run.catch(() => {}),
+      25000
+    ).then(() => {});
     return run;
   }
 
@@ -3294,34 +3320,35 @@ export class Engine {
     const toFloor = MANOR_FLOORS.find(f => endElev >= f.bottom && endElev < f.top);
     if (!fromFloor || !toFloor) return null;
 
-    // Unpadded grid cells immediately outside each Stair Zone opening per floor
+    // Unpadded grid cells immediately outside each Stair Zone opening per floor, paired so that
+    // departApproach, arriveApproach, AND the straight 2D ray between them NEVER intersect any Stair Zone!
     const STAIR_APPROACHES = {
       'central-1f-2f': {
-        Hintz1f: [[1600, 2800], [1700, 2800]],
-        Hintz2fa: [[1600, 2400], [1700, 2400]]
+        Hintz1f: [[1800, 2800], [1800, 2700]],
+        Hintz2fa: [[1800, 2400]]
       },
       'central-2f-roof': {
-        Hintz2fa: [[1400, 2400], [1500, 2400]],
-        HintzRoof: [[1400, 2900], [1500, 2900]]
+        Hintz2fa: [[1300, 2400], [1300, 2900]],
+        HintzRoof: [[1300, 2900]]
       },
       'kitchen-stairs': {
-        HintzBasement: [[1100, 3300], [1100, 3400]],
-        Hintz1f: [[1100, 3300], [1200, 3300]],
-        Hintz2fa: [[1100, 3300], [1200, 3300]]
+        HintzBasement: [[1100, 3300]],
+        Hintz1f: [[1100, 3300]],
+        Hintz2fa: [[1100, 3300]]
       },
       'sw-roof-stairs': {
-        Hintz1f: [[1100, 3400], [1200, 3400]],
-        Hintz2fa: [[1100, 3400], [1200, 3400]],
-        HintzRoof: [[1100, 3400], [1200, 3400]]
+        Hintz1f: [[1100, 3400]],
+        Hintz2fa: [[1100, 3400]],
+        HintzRoof: [[1100, 3400]]
       },
       'library-spiral': {
-        Hintz1f: [[2200, 1900], [2200, 2000]],
-        Hintz2fa: [[2300, 2100], [2400, 2100], [2500, 1900]],
-        HintzRoof: [[2200, 1900], [2200, 2000], [2300, 2100]]
+        Hintz1f: [[2300, 2100], [2400, 2100]],
+        Hintz2fa: [[2300, 2100], [2400, 2100]],
+        HintzRoof: [[2300, 2100], [2400, 2100]]
       },
       'outdoor-basement': {
-        HintzBasement: [[1600, 1700], [1700, 1700]],
-        Hintz1f: [[1600, 1300], [1700, 1300]]
+        HintzBasement: [[1800, 1700]],
+        Hintz1f: [[1800, 1300]]
       }
     };
 
@@ -3528,7 +3555,13 @@ export class Engine {
     }
 
     const hasLiveCanvasTicker = Boolean(canvas?.app?.ticker || globalThis.PIXI);
-    const isLocallyVisible = () => Boolean(doc.object && doc.object.visible !== false);
+    const getDocLevelId = () => (typeof doc.level === 'string' ? doc.level : doc.level?.id) || null;
+    const isOnGmViewedLevel = () => {
+      const curLvl = getDocLevelId();
+      if (activeLevelId) return !curLvl || curLvl === activeLevelId;
+      return doc.object !== undefined ? Boolean(doc.object && doc.object.visible !== false) : true;
+    };
+
     const computeWalkDurationMs = (startX, startY, wps) => {
       let distPx = 0;
       let px = startX;
@@ -3556,25 +3589,52 @@ export class Engine {
         return clean;
       });
 
-    const waitMovementSettled = async (minDurationMs = 0) => {
-      const t0 = Date.now();
-      for (let guard = 0; guard < 40; guard++) {
+    const waitLocalAnimationSettled = async (budgetMs = 2500) => {
+      const deadline = Date.now() + Math.max(250, budgetMs);
+      for (let guard = 0; guard < 30; guard++) {
+        const rem = deadline - Date.now();
+        if (rem <= 0) {
+          doc.stopMovement?.();
+          break;
+        }
         const finishedPromise = doc.movement?.finished;
         const animPromise = doc.object?.movementAnimationPromise;
         const pixiAnim = globalThis.CanvasAnimation?.getAnimation?.(doc.object?.animationName)?.promise;
-        if (!finishedPromise && !animPromise && !pixiAnim) break;
-        await Promise.allSettled([finishedPromise, animPromise, pixiAnim].filter(Boolean));
-        if ((doc.movement?.pending?.waypoints?.length ?? 0) > 0) {
+        const activePromises = [finishedPromise, animPromise, pixiAnim].filter(Boolean);
+        if (activePromises.length === 0) break;
+
+        const outcome = await this.#awaitWithTimeout(Promise.allSettled(activePromises), rem);
+        if (outcome === '__hm_timeout__') {
+          doc.stopMovement?.();
+          break;
+        }
+        if ((doc.movement?.pending?.waypoints?.length ?? 0) > 0 && Date.now() + 30 < deadline) {
           await new Promise(resolve => setTimeout(resolve, 25));
           continue;
         }
         break;
       }
-      if (minDurationMs > 0 && hasLiveCanvasTicker && !isLocallyVisible()) {
-        const remainingMs = minDurationMs - (Date.now() - t0);
-        if (remainingMs > 15) {
-          await new Promise(resolve => setTimeout(resolve, remainingMs));
+    };
+
+    const runAnimatedUpdateSteps = async (stepList, floorElev, { skipLocalAnimWait = false } = {}) => {
+      for (const stepWp of stepList) {
+        if (Math.abs((doc.x ?? 0) - stepWp.x) <= 1 && Math.abs((doc.y ?? 0) - stepWp.y) <= 1) continue;
+        const prevX = doc.x ?? stepWp.x;
+        const prevY = doc.y ?? stepWp.y;
+        const stepMs = computeWalkDurationMs(prevX, prevY, [stepWp]);
+        await this.#awaitWithTimeout(
+          doc.update(
+            { x: stepWp.x, y: stepWp.y, elevation: stepWp.elevation ?? floorElev },
+            { animate: true }
+          ),
+          1500
+        );
+        if (!skipLocalAnimWait && isOnGmViewedLevel()) {
+          await waitLocalAnimationSettled(stepMs + 500);
+        } else if (hasLiveCanvasTicker && stepMs > 15) {
+          await new Promise(resolve => setTimeout(resolve, stepMs));
         }
+        if (doc.x === prevX && doc.y === prevY) break;
       }
     };
 
@@ -3582,18 +3642,37 @@ export class Engine {
       const wps = withWalkAction(rawWps);
       if (wps.length === 0) return;
       const goalWp = wps[wps.length - 1];
+      const floorElev = goalWp.elevation ?? targetElev;
+
+      // On floors NOT currently rendered on the GM's canvas, TokenDocument#move / local CanvasAnimation promises
+      // on hidden inactive-level tokens can hang indefinitely. Instead, broadcast corner-by-corner { animate: true }
+      // updates paced at token walk speed so Players watching that floor see full smooth walking without blocking the GM!
+      if (!isOnGmViewedLevel()) {
+        await runAnimatedUpdateSteps(wps, floorElev, { skipLocalAnimWait: true });
+        return;
+      }
+
       const startX = doc.x ?? goalWp.x;
       const startY = doc.y ?? goalWp.y;
       const expectedTotalMs = computeWalkDurationMs(startX, startY, wps);
+      let moveTimedOut = false;
 
       if (typeof doc.move === 'function') {
         try {
-          await doc.move(wps, {
-            method: 'api',
-            showRuler: false,
-            constrainOptions: { ignoreWalls: true, ignoreCost: true }
-          });
-          await waitMovementSettled(expectedTotalMs);
+          const moveRes = await this.#awaitWithTimeout(
+            doc.move(wps, {
+              method: 'api',
+              showRuler: false,
+              constrainOptions: { ignoreWalls: true, ignoreCost: true }
+            }),
+            expectedTotalMs + 900
+          );
+          if (moveRes === '__hm_timeout__') {
+            moveTimedOut = true;
+            doc.stopMovement?.();
+          } else {
+            await waitLocalAnimationSettled(expectedTotalMs + 600);
+          }
         } catch (err) {
           console.debug(`${HINTZ_MANOR.TITLE} | TokenDocument.move warning (${doc.name}):`, err);
         }
@@ -3602,31 +3681,17 @@ export class Engine {
       const reachedGoal =
         Math.abs((doc.x ?? 0) - goalWp.x) <= 1 &&
         Math.abs((doc.y ?? 0) - goalWp.y) <= 1 &&
-        (doc.elevation ?? 0) === (goalWp.elevation ?? targetElev);
+        (doc.elevation ?? 0) === floorElev;
 
-      // If Region boundary checkpoints or a closed door halted TokenDocument#move midway on ANY floor,
-      // continue walking smoothly along the remaining grid path via animated GM updates (broadcast to all Player clients).
       if (!reachedGoal) {
         const remaining =
           this.findGridWalkPath(
             { x: doc.x ?? goalWp.x, y: doc.y ?? goalWp.y },
             { x: goalWp.x, y: goalWp.y },
-            goalWp.elevation ?? targetElev,
+            floorElev,
             activeScene
           ) || [goalWp];
-
-        for (const stepWp of remaining) {
-          if (Math.abs((doc.x ?? 0) - stepWp.x) <= 1 && Math.abs((doc.y ?? 0) - stepWp.y) <= 1) continue;
-          const prevX = doc.x ?? stepWp.x;
-          const prevY = doc.y ?? stepWp.y;
-          const stepMs = computeWalkDurationMs(prevX, prevY, [stepWp]);
-          await doc.update(
-            { x: stepWp.x, y: stepWp.y, elevation: stepWp.elevation ?? targetElev },
-            { animate: true }
-          );
-          await waitMovementSettled(stepMs);
-          if (doc.x === prevX && doc.y === prevY) break;
-        }
+        await runAnimatedUpdateSteps(remaining, floorElev, { skipLocalAnimWait: moveTimedOut });
       }
     };
 
@@ -3649,8 +3714,7 @@ export class Engine {
 
       if (transition?.arriveApproach) {
         const arr = transition.arriveApproach;
-        await doc.update(arr, { teleport: true, animate: false });
-        await waitMovementSettled();
+        await this.#awaitWithTimeout(doc.update(arr, { teleport: true, animate: false }), 2000);
         if (Math.abs(arr.x - placement.x) > 1 || Math.abs(arr.y - placement.y) > 1) {
           const arriveWps = this.findGridWalkPath(
             { x: arr.x, y: arr.y },
@@ -3663,7 +3727,7 @@ export class Engine {
           }
         }
       } else {
-        await doc.update(placement, { teleport: true, animate: false });
+        await this.#awaitWithTimeout(doc.update(placement, { teleport: true, animate: false }), 2000);
       }
 
       const crossArrived =
@@ -3671,7 +3735,7 @@ export class Engine {
         Math.abs((doc.y ?? 0) - placement.y) <= 1 &&
         (doc.elevation ?? 0) === targetElev;
       if (!crossArrived) {
-        await doc.update(placement, { teleport: true, animate: false });
+        await this.#awaitWithTimeout(doc.update(placement, { teleport: true, animate: false }), 2000);
       }
       return true;
     }
@@ -3691,7 +3755,7 @@ export class Engine {
       (doc.elevation ?? 0) === targetElev;
 
     if (!arrived) {
-      await doc.update(placement, { teleport: true, animate: false });
+      await this.#awaitWithTimeout(doc.update(placement, { teleport: true, animate: false }), 2000);
     }
     return true;
   }
