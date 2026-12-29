@@ -4,7 +4,7 @@
 export const HINTZ_MANOR = {
   ID: 'hintz-manor',
   TITLE: 'Hintz Manor',
-  GEOMETRY_VERSION: '2.2.8',
+  GEOMETRY_VERSION: '2.2.9',
   GM_CASE_JOURNAL_NAME: 'Hintz Manor — GM Case File',
   SETTINGS: {
     PUBLIC_STATE: 'publicState',
@@ -30,7 +30,7 @@ export const HINTZ_MANOR = {
     ALLY_CO_TRAVEL_PROBABILITY: 0.4,
     PLAYER_CO_TRAVEL_PROBABILITY: 0.25,
     PLAYER_ROOM_WEIGHT_MULTIPLIER: 1.35,
-    HOST_GROUP_AFFINITY: 0.5,
+    HOST_GROUP_AFFINITY: 0.45,
     NOVELTY_WEIGHT: 0.7,
     AUTO_EXECUTE_NPC_MOVE: true,
     AUTO_COMMIT_MURDER: false,

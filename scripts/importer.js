@@ -1059,7 +1059,7 @@ export class Importer {
         }
       }
 
-      // Sync canonical default door states (16 default-open doors, 31 closed, 1 locked) on one-time geometry upgrade
+      // Sync canonical default door states (8 default-open doors in Dining/Ballroom/Kitchen, 39 closed, 1 locked) on one-time geometry upgrade
       if (await this.restoreDefaultDoorStates(scene)) {
         changed = true;
       }

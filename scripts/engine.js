@@ -60,7 +60,7 @@ export class Engine {
 
     game.settings.register(HINTZ_MANOR.ID, HINTZ_MANOR.SETTINGS.HOST_GROUP_AFFINITY, {
       name: 'Lord Hintz Group Affinity',
-      hint: 'How strongly Lord Hintz favors accompanying departing groups and entering rooms with 2+ people (0.0 = independent, 0.50 = default gregarious host, 1.0 = maximum crowd safety).',
+      hint: 'How strongly Lord Hintz favors accompanying departing groups and entering rooms with 2+ people (0.0 = independent, 0.45 = default gregarious host, 1.0 = maximum crowd safety).',
       scope: 'world',
       config: true,
       type: Number,
@@ -2729,21 +2729,25 @@ export class Engine {
     let chosenX = null;
     let chosenY = null;
 
-    for (const rect of sortedShapes) {
+    const allCells = [];
+    for (let rectRank = 0; rectRank < sortedShapes.length; rectRank++) {
+      const rect = sortedShapes[rectRank];
       const minCol = Math.floor(rect.x / gridSize);
       const maxCol = Math.floor((rect.x + rect.width - 1) / gridSize);
       const minRow = Math.floor(rect.y / gridSize);
       const maxRow = Math.floor((rect.y + rect.height - 1) / gridSize);
       const rectCenterX = rect.x + rect.width / 2;
       const rectCenterY = rect.y + rect.height / 2;
-      const anchorX = rect.width > 1200 || moveContext?.fromRoom
-        ? Math.max(rect.x + gridSize / 2, Math.min(refX, rect.x + rect.width - gridSize / 2))
-        : rectCenterX;
-      const anchorY = rect.height > 1200 || moveContext?.fromRoom
-        ? Math.max(rect.y + gridSize / 2, Math.min(refY, rect.y + rect.height - gridSize / 2))
-        : rectCenterY;
+      const isLargeTransitOrHall = rect.width > 1200 || rect.height > 1200;
+      const clampedRefX = Math.max(rect.x + gridSize / 2, Math.min(refX, rect.x + rect.width - gridSize / 2));
+      const clampedRefY = Math.max(rect.y + gridSize / 2, Math.min(refY, rect.y + rect.height - gridSize / 2));
+      const anchorX = isLargeTransitOrHall
+        ? clampedRefX
+        : (moveContext?.fromRoom ? rectCenterX * 0.65 + clampedRefX * 0.35 : rectCenterX);
+      const anchorY = isLargeTransitOrHall
+        ? clampedRefY
+        : (moveContext?.fromRoom ? rectCenterY * 0.65 + clampedRefY * 0.35 : rectCenterY);
 
-      const cells = [];
       for (let col = minCol; col <= maxCol; col++) {
         for (let row = minRow; row <= maxRow; row++) {
           const tx = col * gridSize;
@@ -2754,28 +2758,37 @@ export class Engine {
             const inStair = this.isPointInStairZone(cx, cy, targetElev, activeScene) ? 1 : 0;
             const wallSides = this.#countBlockingWallSides(tx, ty, gridSize, targetElev, activeScene);
             const d2 = (cx - anchorX) ** 2 + (cy - anchorY) ** 2;
-            cells.push({ x: tx, y: ty, inStair, isPocket: wallSides >= 3 ? 1 : 0, d2 });
+            allCells.push({ x: tx, y: ty, inStair, isPocket: wallSides >= 3 ? 1 : 0, rectRank, d2 });
           }
         }
       }
-      cells.sort((a, b) => a.inStair - b.inStair || a.isPocket - b.isPocket || a.d2 - b.d2);
+    }
 
-      for (const cell of cells) {
-        const key = `${cell.x},${cell.y},${targetElev}`;
-        if (!reservedCells.has(key)) {
-          reservedCells.add(key);
-          chosenX = cell.x;
-          chosenY = cell.y;
-          break;
-        }
+    // Sort globally across all room sub-rectangles so non-stair cells ALWAYS take priority over stair-only sub-rectangles
+    allCells.sort(
+      (a, b) => a.inStair - b.inStair || a.isPocket - b.isPocket || a.rectRank - b.rectRank || a.d2 - b.d2
+    );
+
+    for (const cell of allCells) {
+      const key = `${cell.x},${cell.y},${targetElev}`;
+      if (!reservedCells.has(key)) {
+        reservedCells.add(key);
+        chosenX = cell.x;
+        chosenY = cell.y;
+        break;
       }
-      if (chosenX !== null) break;
     }
 
     if (chosenX === null) {
-      const r0 = sortedShapes[0];
-      chosenX = Math.round((r0.x + r0.width / 2 - gridSize / 2) / gridSize) * gridSize;
-      chosenY = Math.round((r0.y + r0.height / 2 - gridSize / 2) / gridSize) * gridSize;
+      const fallbackCell = allCells[0];
+      if (fallbackCell) {
+        chosenX = fallbackCell.x;
+        chosenY = fallbackCell.y;
+      } else {
+        const r0 = sortedShapes[0];
+        chosenX = Math.round((r0.x + r0.width / 2 - gridSize / 2) / gridSize) * gridSize;
+        chosenY = Math.round((r0.y + r0.height / 2 - gridSize / 2) / gridSize) * gridSize;
+      }
       reservedCells.add(`${chosenX},${chosenY},${targetElev}`);
     }
 
@@ -3512,15 +3525,80 @@ export class Engine {
       ? (!targetLevel || targetLevel === activeLevelId)
       : (!isCrossFloor && isStartOnViewedLevel);
 
-    const runWalkWaypoints = async (wps) => {
-      if (!wps || wps.length === 0 || typeof doc.move !== 'function') return;
-      try {
-        await doc.move(wps, {
-          showRuler: false,
-          constrainOptions: { ignoreWalls: true, ignoreCost: true }
-        });
-      } catch (err) {
-        console.debug(`${HINTZ_MANOR.TITLE} | TokenDocument.move warning (${doc.name}):`, err);
+    const resolveWalkAction = () => {
+      const actions = globalThis.CONFIG?.Token?.movement?.actions;
+      if (actions && !('walk' in actions)) return undefined;
+      return 'walk';
+    };
+    const walkAction = resolveWalkAction();
+    const withWalkAction = (wps) =>
+      (wps || []).map(wp => {
+        const clean = { ...wp, snapped: true };
+        if (walkAction) clean.action = walkAction;
+        else delete clean.action;
+        return clean;
+      });
+
+    const waitMovementSettled = async () => {
+      for (let guard = 0; guard < 40; guard++) {
+        const finishedPromise = doc.movement?.finished;
+        const animPromise = doc.object?.movementAnimationPromise;
+        const pixiAnim = globalThis.CanvasAnimation?.getAnimation?.(doc.object?.animationName)?.promise;
+        if (!finishedPromise && !animPromise && !pixiAnim) break;
+        await Promise.allSettled([finishedPromise, animPromise, pixiAnim].filter(Boolean));
+        if ((doc.movement?.pending?.waypoints?.length ?? 0) > 0) {
+          await new Promise(resolve => setTimeout(resolve, 25));
+          continue;
+        }
+        break;
+      }
+    };
+
+    const runWalkWaypoints = async (rawWps) => {
+      const wps = withWalkAction(rawWps);
+      if (wps.length === 0) return;
+      const goalWp = wps[wps.length - 1];
+
+      if (typeof doc.move === 'function') {
+        try {
+          await doc.move(wps, {
+            method: 'api',
+            showRuler: false,
+            constrainOptions: { ignoreWalls: true, ignoreCost: true }
+          });
+          await waitMovementSettled();
+        } catch (err) {
+          console.debug(`${HINTZ_MANOR.TITLE} | TokenDocument.move warning (${doc.name}):`, err);
+        }
+      }
+
+      const reachedGoal =
+        Math.abs((doc.x ?? 0) - goalWp.x) <= 1 &&
+        Math.abs((doc.y ?? 0) - goalWp.y) <= 1 &&
+        (doc.elevation ?? 0) === (goalWp.elevation ?? targetElev);
+
+      // If Region boundary checkpoints or a closed door halted TokenDocument#move midway (e.g. at a doorway),
+      // continue walking smoothly along the remaining grid path via animated GM coordinate updates instead of teleporting.
+      if (!reachedGoal && doc.object && doc.object.visible !== false) {
+        const remaining =
+          this.findGridWalkPath(
+            { x: doc.x ?? goalWp.x, y: doc.y ?? goalWp.y },
+            { x: goalWp.x, y: goalWp.y },
+            goalWp.elevation ?? targetElev,
+            scene
+          ) || [goalWp];
+
+        for (const stepWp of remaining) {
+          if (Math.abs((doc.x ?? 0) - stepWp.x) <= 1 && Math.abs((doc.y ?? 0) - stepWp.y) <= 1) continue;
+          const prevX = doc.x;
+          const prevY = doc.y;
+          await doc.update(
+            { x: stepWp.x, y: stepWp.y, elevation: stepWp.elevation ?? targetElev },
+            { animate: true }
+          );
+          await waitMovementSettled();
+          if (doc.x === prevX && doc.y === prevY) break;
+        }
       }
     };
 
@@ -3549,6 +3627,7 @@ export class Engine {
       if (isDestOnViewedLevel && transition?.arriveApproach && typeof doc.move === 'function') {
         const arr = transition.arriveApproach;
         await doc.update(arr, { teleport: true, animate: false });
+        await waitMovementSettled();
         if (Math.abs(arr.x - placement.x) > 1 || Math.abs(arr.y - placement.y) > 1) {
           const arriveWps = this.findGridWalkPath(
             { x: arr.x, y: arr.y },
