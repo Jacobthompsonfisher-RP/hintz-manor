@@ -3502,8 +3502,9 @@ export class Engine {
 
   /**
    * Moves a single token using V14 'walk' grid waypoints that steer cleanly through unlocked doorways
-   * and around walls, pillars, and Stair Zones. On cross-floor moves, walks to/from the outside stair landing
-   * on whichever level is currently viewed and teleports across levels so V14 changeLevel prompts never fire.
+   * and around walls, pillars, and Stair Zones across ALL 4 levels (so Players on any floor see full animated
+   * walking even when the GM is viewing a different level). On cross-floor moves, walks to the departure stair
+   * landing, switches levels outside the Stair Zone, and walks from the arrival stair landing to the room.
    * @param {TokenDocument|Token} tokenDoc
    * @param {{x:number,y:number,elevation:number,level?:string}} placement
    * @param {Object} [options]
@@ -3513,17 +3514,33 @@ export class Engine {
     const doc = tokenDoc?.document || tokenDoc;
     if (!doc || !placement) return false;
 
+    const activeScene = scene || doc?.parent || canvas?.scene;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
     const targetElev = placement.elevation ?? doc.elevation ?? 0;
     const targetLevel = placement.level;
     const isCrossFloor = (doc.elevation ?? 0) !== targetElev || (targetLevel && doc.level !== targetLevel);
     const activeLevelId = canvas?.level?.id ?? canvas?.scene?.activeLevel?.id ?? null;
-    const hasRenderedObject = Boolean(doc.object && doc.object.visible !== false);
-    const isStartOnViewedLevel = activeLevelId
-      ? (!doc.level || doc.level === activeLevelId)
-      : (doc.object !== undefined ? hasRenderedObject : true);
-    const isDestOnViewedLevel = activeLevelId
-      ? (!targetLevel || targetLevel === activeLevelId)
-      : (!isCrossFloor && isStartOnViewedLevel);
+    const isHeadlessSim = activeLevelId === 'headless-sim';
+
+    if (isHeadlessSim) {
+      await doc.update(placement, { teleport: true, animate: false });
+      return true;
+    }
+
+    const hasLiveCanvasTicker = Boolean(canvas?.app?.ticker || globalThis.PIXI);
+    const isLocallyVisible = () => Boolean(doc.object && doc.object.visible !== false);
+    const computeWalkDurationMs = (startX, startY, wps) => {
+      let distPx = 0;
+      let px = startX;
+      let py = startY;
+      for (const wp of wps) {
+        distPx += Math.hypot((wp.x ?? px) - px, (wp.y ?? py) - py);
+        px = wp.x ?? px;
+        py = wp.y ?? py;
+      }
+      const walkSpeed = Number(globalThis.CONFIG?.Token?.movement?.defaultSpeed) || 6;
+      return Math.min(4000, Math.round((distPx / gridSize) * (1000 / walkSpeed)));
+    };
 
     const resolveWalkAction = () => {
       const actions = globalThis.CONFIG?.Token?.movement?.actions;
@@ -3539,7 +3556,8 @@ export class Engine {
         return clean;
       });
 
-    const waitMovementSettled = async () => {
+    const waitMovementSettled = async (minDurationMs = 0) => {
+      const t0 = Date.now();
       for (let guard = 0; guard < 40; guard++) {
         const finishedPromise = doc.movement?.finished;
         const animPromise = doc.object?.movementAnimationPromise;
@@ -3552,12 +3570,21 @@ export class Engine {
         }
         break;
       }
+      if (minDurationMs > 0 && hasLiveCanvasTicker && !isLocallyVisible()) {
+        const remainingMs = minDurationMs - (Date.now() - t0);
+        if (remainingMs > 15) {
+          await new Promise(resolve => setTimeout(resolve, remainingMs));
+        }
+      }
     };
 
     const runWalkWaypoints = async (rawWps) => {
       const wps = withWalkAction(rawWps);
       if (wps.length === 0) return;
       const goalWp = wps[wps.length - 1];
+      const startX = doc.x ?? goalWp.x;
+      const startY = doc.y ?? goalWp.y;
+      const expectedTotalMs = computeWalkDurationMs(startX, startY, wps);
 
       if (typeof doc.move === 'function') {
         try {
@@ -3566,7 +3593,7 @@ export class Engine {
             showRuler: false,
             constrainOptions: { ignoreWalls: true, ignoreCost: true }
           });
-          await waitMovementSettled();
+          await waitMovementSettled(expectedTotalMs);
         } catch (err) {
           console.debug(`${HINTZ_MANOR.TITLE} | TokenDocument.move warning (${doc.name}):`, err);
         }
@@ -3577,46 +3604,42 @@ export class Engine {
         Math.abs((doc.y ?? 0) - goalWp.y) <= 1 &&
         (doc.elevation ?? 0) === (goalWp.elevation ?? targetElev);
 
-      // If Region boundary checkpoints or a closed door halted TokenDocument#move midway (e.g. at a doorway),
-      // continue walking smoothly along the remaining grid path via animated GM coordinate updates instead of teleporting.
-      if (!reachedGoal && doc.object && doc.object.visible !== false) {
+      // If Region boundary checkpoints or a closed door halted TokenDocument#move midway on ANY floor,
+      // continue walking smoothly along the remaining grid path via animated GM updates (broadcast to all Player clients).
+      if (!reachedGoal) {
         const remaining =
           this.findGridWalkPath(
             { x: doc.x ?? goalWp.x, y: doc.y ?? goalWp.y },
             { x: goalWp.x, y: goalWp.y },
             goalWp.elevation ?? targetElev,
-            scene
+            activeScene
           ) || [goalWp];
 
         for (const stepWp of remaining) {
           if (Math.abs((doc.x ?? 0) - stepWp.x) <= 1 && Math.abs((doc.y ?? 0) - stepWp.y) <= 1) continue;
-          const prevX = doc.x;
-          const prevY = doc.y;
+          const prevX = doc.x ?? stepWp.x;
+          const prevY = doc.y ?? stepWp.y;
+          const stepMs = computeWalkDurationMs(prevX, prevY, [stepWp]);
           await doc.update(
             { x: stepWp.x, y: stepWp.y, elevation: stepWp.elevation ?? targetElev },
             { animate: true }
           );
-          await waitMovementSettled();
+          await waitMovementSettled(stepMs);
           if (doc.x === prevX && doc.y === prevY) break;
         }
       }
     };
 
     if (isCrossFloor) {
-      if (!isStartOnViewedLevel && !isDestOnViewedLevel) {
-        await doc.update(placement, { teleport: true, animate: false });
-        return true;
-      }
-
-      const transition = this.resolveStairTransition(fromRoom, toRoom, doc, placement, scene);
-      if (isStartOnViewedLevel && transition?.departApproach && typeof doc.move === 'function') {
+      const transition = this.resolveStairTransition(fromRoom, toRoom, doc, placement, activeScene);
+      if (transition?.departApproach) {
         const dep = transition.departApproach;
         if (Math.abs((doc.x ?? 0) - dep.x) > 1 || Math.abs((doc.y ?? 0) - dep.y) > 1) {
           const departWps = this.findGridWalkPath(
             { x: doc.x ?? dep.x, y: doc.y ?? dep.y },
             dep,
             dep.elevation,
-            scene
+            activeScene
           );
           if (departWps && departWps.length > 0) {
             await runWalkWaypoints(departWps);
@@ -3624,7 +3647,7 @@ export class Engine {
         }
       }
 
-      if (isDestOnViewedLevel && transition?.arriveApproach && typeof doc.move === 'function') {
+      if (transition?.arriveApproach) {
         const arr = transition.arriveApproach;
         await doc.update(arr, { teleport: true, animate: false });
         await waitMovementSettled();
@@ -3633,7 +3656,7 @@ export class Engine {
             { x: arr.x, y: arr.y },
             { x: placement.x, y: placement.y },
             targetElev,
-            scene
+            activeScene
           );
           if (arriveWps && arriveWps.length > 0) {
             await runWalkWaypoints(arriveWps);
@@ -3653,16 +3676,11 @@ export class Engine {
       return true;
     }
 
-    if (!isStartOnViewedLevel) {
-      await doc.update(placement, { teleport: true, animate: false });
-      return true;
-    }
-
     const waypoints = this.computeMoveWaypoints(doc, placement, {
       fromRoom,
       viaHallway,
       toRoom,
-      scene
+      scene: activeScene
     });
 
     await runWalkWaypoints(waypoints);
