@@ -22,6 +22,28 @@ import { Importer } from './importer.js';
 export class Engine {
   static _queue = Promise.resolve();
   static _suppressTokenHook = false;
+  static _tempDoorLeases = new Map();
+
+  /**
+   * Ensures Foundry V13/V14's persistent GM Unconstrained Movement toggle ('U' / ghost tool)
+   * is turned off when starting or resetting a mystery so walls constrain both Players and NPCs.
+   */
+  static async ensureConstrainedMovementMode() {
+    try {
+      if (game?.settings?.settings?.has?.('core.unconstrainedMovement')) {
+        if (game.settings.get('core', 'unconstrainedMovement') === true) {
+          await game.settings.set('core', 'unconstrainedMovement', false);
+        }
+      }
+      const tool = globalThis.ui?.controls?.controls?.tokens?.tools?.unconstrainedMovement;
+      if (tool && tool.active) {
+        tool.active = false;
+        globalThis.ui?.controls?.render?.();
+      }
+    } catch {
+      // Ignore if core setting/tool shape differs
+    }
+  }
 
   /**
    * Awaits a promise with a strict upper bound so a paused Foundry Region behavior or inactive-level
@@ -469,6 +491,8 @@ export class Engine {
   static async startMystery({ activeNpcIds = null, preserveCustomItems = true } = {}) {
     if (!game.user.isGM) return;
 
+    await this.ensureConstrainedMovementMode();
+
     let syncedActiveIds = [];
     await this._enqueue(async () => {
       const currentGM = await this.getGMState();
@@ -567,6 +591,8 @@ export class Engine {
    */
   static async resetMystery() {
     if (!game.user.isGM) return;
+
+    await this.ensureConstrainedMovementMode();
 
     let resetActiveIds = [];
     await this._enqueue(async () => {
@@ -3103,15 +3129,10 @@ export class Engine {
   }
 
   /**
-   * Computes a collision-free, Stair-Zone-avoiding 100px grid walk path on targetElev using A*,
-   * collapsing collinear runs into crisp corner & doorway waypoints tagged with action: 'walk'.
-   * @param {{x:number,y:number}} startCell
-   * @param {{x:number,y:number}} goalCell
-   * @param {number} targetElev
-   * @param {Scene} [scene=canvas?.scene]
-   * @returns {Array<{x:number,y:number,elevation:number,action:string,snapped:boolean}>|null}
+   * Computes the uncollapsed cell-by-cell 100px grid A* path (including index 0 = start through goal)
+   * avoiding solid walls, windows, railings, pillars, locked doors, and all active V14 Stair Zones.
    */
-  static findGridWalkPath(startCell, goalCell, targetElev, scene = canvas?.scene) {
+  static #findRawGridWalkCells(startCell, goalCell, targetElev, scene = canvas?.scene) {
     const activeScene = scene || canvas?.scene;
     const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
     const { ox, oy } = Importer.getSceneOriginOffset(activeScene);
@@ -3133,15 +3154,7 @@ export class Engine {
     }
 
     if (startCol === goalCol && startRow === goalRow) {
-      return [
-        {
-          x: goalCol * gridSize,
-          y: goalRow * gridSize,
-          elevation: targetElev,
-          action: 'walk',
-          snapped: true
-        }
-      ];
+      return [{ col: goalCol, row: goalRow }];
     }
 
     const blockers = this.#getMovementBlockerSegments(targetElev, activeScene);
@@ -3256,23 +3269,43 @@ export class Engine {
 
     if (!found) return null;
 
-    const rawCells = [];
+    const fullCells = [];
     let trace = goalIdx;
-    while (trace !== -1 && trace !== startIdx) {
+    while (trace !== -1) {
       const c = trace % cols;
       const r = (trace / cols) | 0;
-      rawCells.push({ col: c, row: r });
+      fullCells.push({ col: c, row: r });
+      if (trace === startIdx) break;
       trace = cameFrom[trace];
     }
-    rawCells.reverse();
+    fullCells.reverse();
+    return fullCells;
+  }
 
-    // Collapse collinear runs (keeping start -> turn corners -> goal) so tokens glide cleanly down hallways
+  /**
+   * Collapses collinear runs in a [{ col, row }, ...] cell chain (where cells[0] is the leg start)
+   * into crisp corner & endpoint waypoints tagged with action: 'walk'.
+   */
+  static #collapseCollinearGridCells(cells, gridSize, targetElev) {
+    if (!cells || cells.length === 0) return [];
+    if (cells.length === 1) {
+      return [
+        {
+          x: cells[0].col * gridSize,
+          y: cells[0].row * gridSize,
+          elevation: targetElev,
+          action: 'walk',
+          snapped: true
+        }
+      ];
+    }
+
     const simplified = [];
-    let prevCol = startCol;
-    let prevRow = startRow;
-    for (let i = 0; i < rawCells.length; i++) {
-      const cur = rawCells[i];
-      const next = rawCells[i + 1];
+    let prevCol = cells[0].col;
+    let prevRow = cells[0].row;
+    for (let i = 1; i < cells.length; i++) {
+      const cur = cells[i];
+      const next = cells[i + 1];
       if (next) {
         const dx1 = cur.col - prevCol;
         const dy1 = cur.row - prevRow;
@@ -3294,8 +3327,205 @@ export class Engine {
       prevCol = cur.col;
       prevRow = cur.row;
     }
-
     return simplified;
+  }
+
+  /**
+   * Computes a collision-free, Stair-Zone-avoiding 100px grid walk path on targetElev using A*,
+   * collapsing collinear runs into crisp corner & doorway waypoints tagged with action: 'walk'.
+   * @param {{x:number,y:number}} startCell
+   * @param {{x:number,y:number}} goalCell
+   * @param {number} targetElev
+   * @param {Scene} [scene=canvas?.scene]
+   * @returns {Array<{x:number,y:number,elevation:number,action:string,snapped:boolean}>|null}
+   */
+  static findGridWalkPath(startCell, goalCell, targetElev, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const fullCells = this.#findRawGridWalkCells(startCell, goalCell, targetElev, activeScene);
+    if (!fullCells) return null;
+    return this.#collapseCollinearGridCells(fullCells, gridSize, targetElev);
+  }
+
+  /**
+   * Splits a walk from startCell -> goalCell into sequential legs around unlocked closed doors (ds: 0)
+   * so NPCs walk up to a closed door, open it (ds: 1), walk through with standard wall-constrained movement
+   * (ignoreWalls: false), and close it (ds: 0) behind them.
+   */
+  static #buildDoorAwareWalkLegs(startCell, goalCell, targetElev, scene = canvas?.scene, fallbackWaypoints = null) {
+    const activeScene = scene || canvas?.scene;
+    const gridSize = activeScene?.grid?.size || canvas?.grid?.size || 100;
+    const closedState = CONST?.WALL_DOOR_STATES?.CLOSED ?? 0;
+    const lockedState = CONST?.WALL_DOOR_STATES?.LOCKED ?? 2;
+    const sceneKeyPrefix = `${activeScene?.id || 'scene'}:`;
+
+    const unlockedDoors = (activeScene?.walls ? Array.from(activeScene.walls) : [])
+      .map(w => w?.document || w)
+      .filter(
+        w =>
+          w &&
+          Array.isArray(w.c) &&
+          w.c.length >= 4 &&
+          Number(w.door ?? 0) > 0 &&
+          Number(w.ds ?? 0) !== lockedState &&
+          this.isWallOnElevation(w, targetElev, activeScene)
+      );
+
+    const needsTempOpen = (d) =>
+      Number(d.ds ?? 0) === closedState || this._tempDoorLeases.has(`${sceneKeyPrefix}${d.id}`);
+
+    const stepTouchesDoor = (ax, ay, bx, by, d) =>
+      !this.#isWalkStepClear(ax, ay, bx, by, [{ x1: d.c[0], y1: d.c[1], x2: d.c[2], y2: d.c[3] }], 16);
+
+    const fullCells = this.#findRawGridWalkCells(startCell, goalCell, targetElev, activeScene);
+    if (!fullCells) {
+      const wps = fallbackWaypoints || [
+        { x: goalCell.x, y: goalCell.y, elevation: targetElev, action: 'walk', snapped: true }
+      ];
+      return [{ doors: [], waypoints: wps }];
+    }
+    if (fullCells.length <= 1) {
+      return [
+        {
+          doors: [],
+          waypoints: this.#collapseCollinearGridCells(fullCells, gridSize, targetElev)
+        }
+      ];
+    }
+
+    const legs = [];
+    let currentCells = [fullCells[0]];
+    let currentDoorMap = new Map(); // doorId -> doorDoc
+    let currentIsDoorLeg = null;
+
+    for (let i = 0; i < fullCells.length - 1; i++) {
+      const cA = fullCells[i];
+      const cB = fullCells[i + 1];
+      const ax = cA.col * gridSize + gridSize / 2;
+      const ay = cA.row * gridSize + gridSize / 2;
+      const bx = cB.col * gridSize + gridSize / 2;
+      const by = cB.row * gridSize + gridSize / 2;
+
+      const stepDoors = unlockedDoors.filter(d => needsTempOpen(d) && stepTouchesDoor(ax, ay, bx, by, d));
+      const isDoorStep = stepDoors.length > 0;
+
+      if (currentIsDoorLeg === null) {
+        currentIsDoorLeg = isDoorStep;
+      } else if (isDoorStep !== currentIsDoorLeg) {
+        legs.push({
+          doors: Array.from(currentDoorMap.values()),
+          waypoints: this.#collapseCollinearGridCells(currentCells, gridSize, targetElev)
+        });
+        currentCells = [cA];
+        currentDoorMap = new Map();
+        currentIsDoorLeg = isDoorStep;
+      }
+
+      currentCells.push(cB);
+      for (const d of stepDoors) {
+        currentDoorMap.set(d.id, d);
+      }
+    }
+
+    if (currentCells.length > 1) {
+      legs.push({
+        doors: Array.from(currentDoorMap.values()),
+        waypoints: this.#collapseCollinearGridCells(currentCells, gridSize, targetElev)
+      });
+    }
+
+    return legs;
+  }
+
+  /**
+   * Acquires reference-counted temporary open leases on closed unlocked doors right before an NPC steps through,
+   * so concurrent NPCs sharing a doorway never slam the door on each other while default-open doors stay open.
+   */
+  static async #acquireTempDoorLeases(doors, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    if (!activeScene || !Array.isArray(doors) || doors.length === 0) return [];
+
+    const closedState = CONST?.WALL_DOOR_STATES?.CLOSED ?? 0;
+    const openState = CONST?.WALL_DOOR_STATES?.OPEN ?? 1;
+    const sceneId = activeScene.id || 'scene';
+    const acquiredKeys = [];
+    const updates = [];
+
+    for (const rawDoor of doors) {
+      const d = rawDoor?.document || rawDoor;
+      if (!d?.id) continue;
+      const key = `${sceneId}:${d.id}`;
+      const existing = this._tempDoorLeases.get(key);
+      if (existing) {
+        existing.count += 1;
+        acquiredKeys.push(key);
+      } else if (Number(d.ds ?? 0) === closedState) {
+        this._tempDoorLeases.set(key, { scene: activeScene, wall: d, count: 1 });
+        acquiredKeys.push(key);
+        updates.push({ _id: d.id, ds: openState });
+      }
+    }
+
+    if (updates.length > 0 && typeof activeScene.updateEmbeddedDocuments === 'function') {
+      await this.#awaitWithTimeout(activeScene.updateEmbeddedDocuments('Wall', updates), 1500);
+    }
+    return acquiredKeys;
+  }
+
+  /**
+   * Releases reference-counted temporary door leases after an NPC clears the doorway, closing the door
+   * back to ds: 0 once the last concurrent NPC finishes passing through.
+   */
+  static async #releaseTempDoorLeases(acquiredKeys, scene = canvas?.scene) {
+    const activeScene = scene || canvas?.scene;
+    if (!activeScene || !Array.isArray(acquiredKeys) || acquiredKeys.length === 0) return;
+
+    const closedState = CONST?.WALL_DOOR_STATES?.CLOSED ?? 0;
+    const openState = CONST?.WALL_DOOR_STATES?.OPEN ?? 1;
+    const updates = [];
+
+    for (const key of acquiredKeys) {
+      const lease = this._tempDoorLeases.get(key);
+      if (!lease) continue;
+      lease.count -= 1;
+      if (lease.count <= 0) {
+        this._tempDoorLeases.delete(key);
+        if (Number(lease.wall?.ds ?? openState) === openState) {
+          updates.push({ _id: lease.wall.id, ds: closedState });
+        }
+      }
+    }
+
+    if (updates.length > 0 && typeof activeScene.updateEmbeddedDocuments === 'function') {
+      await this.#awaitWithTimeout(activeScene.updateEmbeddedDocuments('Wall', updates), 1500);
+    }
+  }
+
+  /**
+   * Safety cleanup ensuring no temporary door leases remain open at the end of a batch Manor Phase round.
+   */
+  static async #forceCloseAllTempDoorLeases(scene = canvas?.scene) {
+    if (this._tempDoorLeases.size === 0) return;
+    const activeScene = scene || canvas?.scene;
+    const closedState = CONST?.WALL_DOOR_STATES?.CLOSED ?? 0;
+    const openState = CONST?.WALL_DOOR_STATES?.OPEN ?? 1;
+    const updatesByScene = new Map();
+
+    for (const [key, lease] of Array.from(this._tempDoorLeases.entries())) {
+      const sc = lease.scene || activeScene;
+      if (activeScene && sc && sc.id !== activeScene.id) continue;
+      this._tempDoorLeases.delete(key);
+      if (sc && lease.wall?.id && Number(lease.wall.ds ?? openState) === openState) {
+        if (!updatesByScene.has(sc)) updatesByScene.set(sc, []);
+        updatesByScene.get(sc).push({ _id: lease.wall.id, ds: closedState });
+      }
+    }
+
+    for (const [sc, updates] of updatesByScene.entries()) {
+      if (updates.length > 0 && typeof sc.updateEmbeddedDocuments === 'function') {
+        await this.#awaitWithTimeout(sc.updateEmbeddedDocuments('Wall', updates), 1500);
+      }
+    }
   }
 
   /**
@@ -3638,15 +3868,13 @@ export class Engine {
       }
     };
 
-    const runWalkWaypoints = async (rawWps) => {
+    const runSingleLegWaypoints = async (rawWps, floorElev) => {
       const wps = withWalkAction(rawWps);
       if (wps.length === 0) return;
       const goalWp = wps[wps.length - 1];
-      const floorElev = goalWp.elevation ?? targetElev;
 
-      // On floors NOT currently rendered on the GM's canvas, TokenDocument#move / local CanvasAnimation promises
-      // on hidden inactive-level tokens can hang indefinitely. Instead, broadcast corner-by-corner { animate: true }
-      // updates paced at token walk speed so Players watching that floor see full smooth walking without blocking the GM!
+      // On floors NOT currently rendered on the GM's canvas, broadcast corner-by-corner { animate: true }
+      // updates paced at token walk speed so Players watching that floor see smooth walking (and doors opening/closing!)
       if (!isOnGmViewedLevel()) {
         await runAnimatedUpdateSteps(wps, floorElev, { skipLocalAnimWait: true });
         return;
@@ -3663,7 +3891,7 @@ export class Engine {
             doc.move(wps, {
               method: 'api',
               showRuler: false,
-              constrainOptions: { ignoreWalls: true, ignoreCost: true }
+              constrainOptions: { ignoreWalls: false, ignoreCost: true }
             }),
             expectedTotalMs + 900
           );
@@ -3695,20 +3923,29 @@ export class Engine {
       }
     };
 
+    const runDoorAwareWalk = async (startPt, goalPt, floorElev, fallbackWaypoints = null) => {
+      const legs = this.#buildDoorAwareWalkLegs(startPt, goalPt, floorElev, activeScene, fallbackWaypoints);
+      for (const leg of legs) {
+        if (!leg.waypoints || leg.waypoints.length === 0) continue;
+        if (leg.doors && leg.doors.length > 0) {
+          const leases = await this.#acquireTempDoorLeases(leg.doors, activeScene);
+          try {
+            await runSingleLegWaypoints(leg.waypoints, floorElev);
+          } finally {
+            await this.#releaseTempDoorLeases(leases, activeScene);
+          }
+        } else {
+          await runSingleLegWaypoints(leg.waypoints, floorElev);
+        }
+      }
+    };
+
     if (isCrossFloor) {
       const transition = this.resolveStairTransition(fromRoom, toRoom, doc, placement, activeScene);
       if (transition?.departApproach) {
         const dep = transition.departApproach;
         if (Math.abs((doc.x ?? 0) - dep.x) > 1 || Math.abs((doc.y ?? 0) - dep.y) > 1) {
-          const departWps = this.findGridWalkPath(
-            { x: doc.x ?? dep.x, y: doc.y ?? dep.y },
-            dep,
-            dep.elevation,
-            activeScene
-          );
-          if (departWps && departWps.length > 0) {
-            await runWalkWaypoints(departWps);
-          }
+          await runDoorAwareWalk({ x: doc.x ?? dep.x, y: doc.y ?? dep.y }, dep, dep.elevation);
         }
       }
 
@@ -3716,15 +3953,7 @@ export class Engine {
         const arr = transition.arriveApproach;
         await this.#awaitWithTimeout(doc.update(arr, { teleport: true, animate: false }), 2000);
         if (Math.abs(arr.x - placement.x) > 1 || Math.abs(arr.y - placement.y) > 1) {
-          const arriveWps = this.findGridWalkPath(
-            { x: arr.x, y: arr.y },
-            { x: placement.x, y: placement.y },
-            targetElev,
-            activeScene
-          );
-          if (arriveWps && arriveWps.length > 0) {
-            await runWalkWaypoints(arriveWps);
-          }
+          await runDoorAwareWalk({ x: arr.x, y: arr.y }, { x: placement.x, y: placement.y }, targetElev);
         }
       } else {
         await this.#awaitWithTimeout(doc.update(placement, { teleport: true, animate: false }), 2000);
@@ -3740,14 +3969,19 @@ export class Engine {
       return true;
     }
 
-    const waypoints = this.computeMoveWaypoints(doc, placement, {
+    const fallbackWaypoints = this.computeMoveWaypoints(doc, placement, {
       fromRoom,
       viaHallway,
       toRoom,
       scene: activeScene
     });
 
-    await runWalkWaypoints(waypoints);
+    await runDoorAwareWalk(
+      { x: doc.x ?? placement.x, y: doc.y ?? placement.y },
+      { x: placement.x, y: placement.y },
+      targetElev,
+      fallbackWaypoints
+    );
 
     const arrived =
       Math.abs((doc.x ?? 0) - placement.x) <= 1 &&
@@ -3967,6 +4201,7 @@ export class Engine {
             )
           );
         } finally {
+          await this.#forceCloseAllTempDoorLeases(canvas.scene);
           this._suppressTokenHook = false;
         }
       }
